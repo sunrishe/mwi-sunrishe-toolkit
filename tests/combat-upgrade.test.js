@@ -652,21 +652,27 @@ test('同修主修反推经验不超过 200 级上限', () => {
   assert.equal(result.endState.percent, 0);
 });
 
-test('战斗升级里程碑取下一个 10 的整数倍（<119）或 5 的整数倍（>=119）等级', () => {
+test('战斗升级里程碑与下一级重合时继续下推，结果封顶 200 级', () => {
   const feature = new CombatUpgradeCalculatorFeature();
 
   // 低于 119：下一个 10 的整数倍（整十等级本身也进到下一档）。
   assert.equal(feature.getMilestoneLevel(5), 10);
   assert.equal(feature.getMilestoneLevel(110), 120);
   assert.equal(feature.getMilestoneLevel(118), 120);
+  assert.equal(feature.getMilestoneLevel(109), 120);
   // 119 起：下一个 5 的整数倍。
-  assert.equal(feature.getMilestoneLevel(119), 120);
+  assert.equal(feature.getMilestoneLevel(119), 125);
+  assert.equal(feature.getMilestoneLevel(129), 135);
   assert.equal(feature.getMilestoneLevel(133), 135);
   assert.equal(feature.getMilestoneLevel(150), 155);
-  // 超过 200 级没有下一个大等级。
+  // 194 原本取 195，正好是下一级，再推到 200；197～199 仍然取到 200。
+  assert.equal(feature.getMilestoneLevel(194), 200);
   assert.equal(feature.getMilestoneLevel(195), 200);
   assert.equal(feature.getMilestoneLevel(196), 200);
+  assert.equal(feature.getMilestoneLevel(197), 200);
+  assert.equal(feature.getMilestoneLevel(198), 200);
   assert.equal(feature.getMilestoneLevel(199), 200);
+  // 只有当前已是 200 级才没有下一个大等级。
   assert.equal(feature.getMilestoneLevel(200), null);
 });
 
@@ -883,10 +889,10 @@ test('悬浮时间文案格式：四行、里程碑与满级', () => {
   assert.match(lines, /combatUpgradeMilestoneNeeded\[125\]：3分/);
   assert.match(lines, /combatUpgradeMilestoneExact\[125\]：\d\d\/\d\d \d\d:\d\d/);
 
-  // 119 级的里程碑是 120 级（下一个 5 的整数倍），118 级也是 120 级（下一个 10 的整数倍），133 级是 135 级。
+  // 119 级原本的 120 级正好是下一级，再往下推到 125 级；118 级取 120 级，133 级取 135 级。
   assert.match(
     combatUpgradeTooltip.getTimeLinesHtml(feature, 119, 119000, 100000),
-    /combatUpgradeMilestoneNeeded\[120\]：0分/
+    /combatUpgradeMilestoneNeeded\[125\]/
   );
   assert.match(
     combatUpgradeTooltip.getTimeLinesHtml(feature, 118, 118000, 100000),
@@ -896,9 +902,17 @@ test('悬浮时间文案格式：四行、里程碑与满级', () => {
     combatUpgradeTooltip.getTimeLinesHtml(feature, 133, 133000, 100000),
     /combatUpgradeMilestoneNeeded\[135\]/
   );
-  // 196 级的里程碑是 200 级，仍能显示；满级（200）时没有下一个大等级。
+  // 194 级的目标会从 195 推到 200；196～199 级仍是 200 级；满级（200）时没有下一个大等级。
+  assert.match(
+    combatUpgradeTooltip.getTimeLinesHtml(feature, 194, 194000, 100000),
+    /combatUpgradeMilestoneNeeded\[200\]/
+  );
   assert.match(
     combatUpgradeTooltip.getTimeLinesHtml(feature, 196, 196000, 100000),
+    /combatUpgradeMilestoneNeeded\[200\]/
+  );
+  assert.match(
+    combatUpgradeTooltip.getTimeLinesHtml(feature, 199, 199000, 100000),
     /combatUpgradeMilestoneNeeded\[200\]/
   );
   // 满级与没有速率时不注入。

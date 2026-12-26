@@ -50,7 +50,7 @@ function matchesPickerType(itemDetail, typeValue) {
 const enhancementCostFormatters = {
   getItemIconHref(itemHrid) {
     const {utils} = this.ctx;
-    const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.f58c9476.svg';
+    const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.98a5518f.svg';
     return `${sprite}#${utils.substrLastSlash(itemHrid)}`;
   },
 

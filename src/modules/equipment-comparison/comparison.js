@@ -22,13 +22,13 @@ export const EQUIPMENT_COMPARISON_FOOD_HRIDS = Object.freeze([
 
 export const EQUIPMENT_COMPARISON_UNIQUE_STAT_KEYS = new Set([
   'weaken', 'fury', 'parry', 'mayhem', 'curse',
-  'pierce', 'ripple', 'bloom', 'blaze'
+  'pierce', 'ripple', 'bloom', 'blaze', 'finisher'
 ]);
 
 export const EQUIPMENT_COMPARISON_FLAT_STAT_KEYS = new Set([
   'abilityHaste', 'maxHitpoints', 'maxManapoints', 'armor', 'waterResistance',
   'natureResistance', 'fireResistance', 'tenacity', 'threat', 'foodSlots',
-  'drinkSlots'
+  'drinkSlots', 'talismanSlots'
 ]);
 
 export const EQUIPMENT_COMPARISON_SKILL_STAT_KEYS = new Set([

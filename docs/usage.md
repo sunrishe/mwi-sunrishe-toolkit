@@ -1,18 +1,17 @@
 # MWI Sunrishe Toolkit 使用说明
 
-MWI Sunrishe Toolkit 是《银河奶牛放置》的综合辅助工具，提供名片、升级规划、装备提升、地下城收益、配装同步和市场伴侣增强。界面语言跟随游戏设置。
+MWI Sunrishe Toolkit 是《银河奶牛放置》的综合辅助工具，提供名片、升级规划、装备提升、地下城收益、配装同步和 MWITools 购物车联动。界面语言跟随游戏设置。
 
 ## 鸣谢
 
-MST 是独立脚本，以下项目提供了参考或公开接口；参考类功能不要求安装原脚本，也不是完整复刻。市场伴侣相关功能需要安装 MWI 市场伴侣。
+MST 是独立脚本，以下项目提供了参考或公开接口；参考类功能不要求安装原脚本，也不是完整复刻。加入购物车的功能需要安装 MWITools。
 
-| 项目                                                                                                                                                        | 说明                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| **MWI 角色名片插件**，作者 **Windoge**。[脚本链接](https://greasyfork.org/zh-CN/scripts/543862)                                                             | 名片设计与实现参考。MST 已独立实现名片功能；同时安装可能重复入口，建议二选一。 |
-| **MWI 市场伴侣**，作者 **ColaCola**。[原脚本链接](https://greasyfork.org/zh-CN/scripts/567386) · [当前脚本链接](https://greasyfork.org/scripts/589082)      | 使用其公开接口加入购物车；未安装时相关按钮隐藏。MST 只加购物车，不自动下单。   |
-| **MWITools**，作者 **bot7420、shykai**。[MWITools](https://greasyfork.org/zh-CN/scripts/494467) · [原算法脚本](https://greasyfork.org/zh-CN/scripts/511240) | 战力打造分算法来源，原算法作者为 **Ratatatata**。MST 只实现名片所需算法。      |
-| **MWI-Equipment-Diff**，作者 **BKN46**。[脚本链接](https://greasyfork.org/zh-CN/scripts/537282)                                                             | 装备属性对比参考。MST 独立实现装备提升计算器，不完整复刻原脚本。               |
-| **MWI Combat Simulator**，作者 **shykai**。[项目链接](https://github.com/shykai/MWICombatSimulatorTest)                                                     | 每秒伤害（DPS）模拟算法来源。MST 内嵌所需核心，不提供完整模拟器界面。          |
+| 项目                                                                                                                                                        | 说明                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **MWI 角色名片插件**，作者 **Windoge**。[脚本链接](https://greasyfork.org/zh-CN/scripts/543862)                                                             | 名片设计与实现参考。MST 已独立实现名片功能；同时安装可能重复入口，建议二选一。                                              |
+| **MWITools**，作者 **bot7420、shykai**。[MWITools](https://greasyfork.org/zh-CN/scripts/494467) · [原算法脚本](https://greasyfork.org/zh-CN/scripts/511240) | 战力打造分算法来源与购物车公开接口，原算法作者为 **Ratatatata**。MST 只实现名片所需算法，未安装 MWITools 时购物车按钮隐藏。 |
+| **MWI-Equipment-Diff**，作者 **BKN46**。[脚本链接](https://greasyfork.org/zh-CN/scripts/537282)                                                             | 装备属性对比参考。MST 独立实现装备提升计算器，不完整复刻原脚本。                                                            |
+| **MWI Combat Simulator**，作者 **shykai**。[项目链接](https://github.com/shykai/MWICombatSimulatorTest)                                                     | 每秒伤害（DPS）模拟算法来源。MST 内嵌所需核心，不提供完整模拟器界面。                                                       |
 
 ## Sunrishe 工具箱
 
@@ -24,11 +23,11 @@ MST 是独立脚本，以下项目提供了参考或公开接口；参考类功�
 
 ## 技能升级计算器
 
-估算升级技能所需的技能书和金币，可加入购物车。
+估算升级技能所需的技能书和金币，可加入 MWITools 购物车。
 
 ## 房屋升级材料计算器
 
-统计房屋升级材料和成本，支持导出和加入购物车。
+统计房屋升级材料和成本，支持导出和加入 MWITools 购物车。
 
 ## 战斗升级计算器
 
@@ -50,11 +49,11 @@ MST 是独立脚本，以下项目提供了参考或公开接口；参考类功�
 
 ## 迷宫补充补给
 
-把缺少的迷宫道具加入购物车。
+把缺少的迷宫道具加入 MWITools 购物车。
 
 ## 市场加入购物车
 
-把当前查看的市场物品加入购物车。
+把当前查看的市场物品加入 MWITools 购物车。
 
 ## 市场交易记录
 
@@ -84,29 +83,28 @@ MST 是独立脚本，以下项目提供了参考或公开接口；参考类功�
 
 在“更新日志”下面，点击可查看当前版本与最新版本；后台发现新版本时按钮变为“更新新版本”，点击直接打开脚本直链（油猴弹出安装确认）。
 
-## MWI 市场伴侣剪贴板导入
+## MWITools 购物车剪贴板导入
 
-从剪贴板批量解析物品并加入购物车。
+从剪贴板批量解析物品并加入 MWITools 购物车。
 
-以上加入购物车的功能都只加购、不自动下单。
+以上加入 MWITools 购物车的功能都只加购、不自动下单。
 
 ---
 
 # MWI Sunrishe Toolkit User Guide
 
-MWI Sunrishe Toolkit is a multi-purpose helper for Milky Way Idle, providing character cards, upgrade planning, equipment comparison, dungeon profit estimates, loadout sync, and MWI Market Mate enhancements. The interface follows the game language.
+MWI Sunrishe Toolkit is a multi-purpose helper for Milky Way Idle, providing character cards, upgrade planning, equipment comparison, dungeon profit estimates, loadout sync, and MWITools cart integration. The interface follows the game language.
 
 ## Credits
 
-MST is independent. The projects below provide references or public APIs; reference-based features do not require the original scripts and are not full reimplementations. Market Mate features require MWI Market Mate.
+MST is independent. The projects below provide references or public APIs; reference-based features do not require the original scripts and are not full reimplementations. Cart features require MWITools.
 
-| Project                                                                                                                                                              | Notes                                                                                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **MWI Character Card** by **Windoge**. [Script](https://greasyfork.org/en/scripts/543862)                                                                            | Card design and implementation reference. MST implements its own card features; installing both may duplicate entries.           |
-| **MWI Market Mate** by **ColaCola**. [Original script](https://greasyfork.org/en/scripts/567386) · [Current script](https://greasyfork.org/scripts/589082)           | Uses its public cart API. Buttons are hidden when it is unavailable. MST only adds cart items and never places orders.           |
-| **MWITools** by **bot7420 and shykai**. [MWITools](https://greasyfork.org/en/scripts/494467) · [Original algorithm script](https://greasyfork.org/en/scripts/511240) | Combat Power Score source; the original algorithm is credited to **Ratatatata**. MST only implements the card score calculation. |
-| **MWI-Equipment-Diff** by **BKN46**. [Script](https://greasyfork.org/en/scripts/537282)                                                                              | Equipment-stat comparison reference. MST's Equipment Comparison is independent and not a full clone.                             |
-| **MWI Combat Simulator** by **shykai**. [Project](https://github.com/shykai/MWICombatSimulatorTest)                                                                  | DPS simulation source. MST embeds only the needed core and does not provide the full simulator UI.                               |
+| Project                                                                                                                                                           | Notes                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **MWI Character Card** by **Windoge**. [Script](https://greasyfork.org/en/scripts/543862)                                                                         | Card design and implementation reference. MST implements its own card features; installing both may duplicate entries.                                                                                     |
+| **MWITools** by **bot7420 and shykai**. [MWITools](https://greasyfork.org/en/scripts/494467) · [Original algorithm script](https://greasyfork.org/scripts/511240) | Combat Power Score source and public cart API; the original algorithm is credited to **Ratatatata**. MST only implements the card score calculation; cart buttons are hidden when MWITools is unavailable. |
+| **MWI-Equipment-Diff** by **BKN46**. [Script](https://greasyfork.org/en/scripts/537282)                                                                           | Equipment-stat comparison reference. MST's Equipment Comparison is independent and not a full clone.                                                                                                       |
+| **MWI Combat Simulator** by **shykai**. [Project](https://github.com/shykai/MWICombatSimulatorTest)                                                               | DPS simulation source. MST embeds only the needed core and does not provide the full simulator UI.                                                                                                         |
 
 ## Sunrishe Toolkit
 
@@ -118,11 +116,11 @@ Generate character, party, or loadout cards as PNG images, with download or imag
 
 ## Ability Upgrade Calculator
 
-Estimate the ability books and coins needed, with cart support.
+Estimate the ability books and coins needed, with MWITools cart support.
 
 ## House Upgrade Material Calculator
 
-Calculate upgrade materials and costs, with export and cart support.
+Calculate upgrade materials and costs, with export and MWITools cart support.
 
 ## Combat Upgrade Calculator
 
@@ -144,11 +142,11 @@ Estimate daily and per-run profit, with batch comparison across multiple dungeon
 
 ## Labyrinth Restock Supplies
 
-Add missing labyrinth supplies to the cart.
+Add missing labyrinth supplies to the MWITools cart.
 
 ## Marketplace Add to Cart
 
-Add the currently viewed market item to the cart.
+Add the currently viewed market item to the MWITools cart.
 
 ## Market History
 
@@ -178,8 +176,8 @@ View the version number, release date, and update notes of every MST release.
 
 Sits below "Changelog"; click it to see the installed and latest versions. When the background check finds an update, the button becomes "Update to vX" and opens the install page directly.
 
-## MWI Market Mate Clipboard Import
+## MWITools Cart Clipboard Import
 
-Parse item lists from the clipboard and add them to the cart.
+Parse item lists from the clipboard and add them to the MWITools cart.
 
-Cart features only add items and never place orders.
+Cart features only add items to the MWITools cart and never place orders.

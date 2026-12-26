@@ -3,7 +3,7 @@
 // @name:zh-CN         MWI Sunrishe 工具箱
 // @name:en            MWI Sunrishe Toolkit
 // @namespace          http://tampermonkey.net/
-// @version            2.22.0
+// @version            2.23.0
 // @description        MWI Sunrishe 综合工具箱：提供角色/队伍名片、技能/房屋/战斗升级规划、装备提升计算器、地下城收益、配装同步和市场伴侣增强。
 // @description:zh-CN  MWI Sunrishe 综合工具箱：提供角色/队伍名片、技能/房屋/战斗升级规划、装备提升计算器、地下城收益、配装同步和市场伴侣增强。
 // @description:en     MST toolkit for character/party cards, ability/house/combat upgrade planning, equipment comparison, dungeon profit, loadout sync, and Market Mate enhancements.
@@ -16,7 +16,7 @@
 // @website            https://home.greasyfork.org.cn/zh-hans/info#/zh-CN/scripts/574037
 // @require            https://cdn.jsdelivr.net/npm/html-to-image@1.11.13/dist/html-to-image.js
 // @require            https://cdn.jsdelivr.net/npm/sweetalert2@11
-// @require            https://cdn.jsdelivr.net/gh/sunrishe/mwi-sunrishe-toolkit@d2d2cf9f83bac1372495e586b751cc1eddf00697/vendor/uhtml/uhtml.iife.min.js
+// @require            https://cdn.jsdelivr.net/gh/sunrishe/mwi-sunrishe-toolkit@73a013419e1b9018d227ac67154258175e18fb7a/vendor/uhtml/uhtml.iife.min.js
 // @match              https://milkywayidle.com/*
 // @match              https://milkywayidlecn.com/*
 // @match              https://test.milkywayidle.com/*
@@ -55,7 +55,7 @@
   'use strict';
 
   // 构建脚本会静态替换这个占位符，业务代码不直接读取 Node 环境变量。
-  const PACKAGE_VERSION = "2.22.0";
+  const PACKAGE_VERSION = "2.23.0";
 
   const BUILD_FLAGS = Object.freeze({
     // 目前只有语言切换按钮需要区分 dev/prod：正式包不展示该调试入口。
@@ -71,8 +71,8 @@
   const COWBELL_TAX_MULTIPLIER = 1 - COWBELL_TAX_RATE;
 
   // 牛铃袋挂单、最近成交和官方市场价值（marketItemValues）全部缺失时的最后兜底估值，
-  // 避免牛铃及牛铃袋递归估值为 0；取官方 marketplace 快照（2026-08-15）牛铃袋最近成交价 1,075,167。
-  const COWBELL_BAG_FALLBACK_PRICE = 1075167;
+  // 避免牛铃及牛铃袋递归估值为 0；取当前游戏源码快照（v1.20261223.0）marketplace.json 的最近成交价。
+  const COWBELL_BAG_FALLBACK_PRICE = 1404339;
 
   // 缓存时间按数据类型区分：市场价格短缓存，角色资料可长期复用。
   const MARKET_CACHE_TTL = 60 * 60 * 1000;
@@ -754,6 +754,11 @@
   };
 
   // data-hub-character-data
+  const ACTION_TYPE_BUFF_SOURCE_KEYS = Object.freeze([
+    'mooPassActionTypeBuffsMap', 'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap',
+    'consumableActionTypeBuffsMap', 'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap'
+  ]);
+
   const dataHubCharacterDataMethods = {
     updateCharacterData(data, source) {
       if (!data || typeof data !== 'object') return false;
@@ -850,6 +855,17 @@
         raw[field] = value;
         changed.push(field);
       };
+      // 官方按来源分别推送这些行动增益快照；评分投影必须使用同一份权威数据，
+      // 否则切换装备、MooPass、成就、消耗品或个人增益后仍会沿用旧效率与速度。
+      for (const field of ACTION_TYPE_BUFF_SOURCE_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(message, field)) replace(field, message[field] ?? {});
+      }
+      if (Object.prototype.hasOwnProperty.call(message, 'equipmentTaskActionBuffs')) {
+        replace(
+          'equipmentTaskActionBuffs',
+          Array.isArray(message.equipmentTaskActionBuffs) ? message.equipmentTaskActionBuffs : []
+        );
+      }
 
       if (type === 'character_updated' && message.character) replace('character', message.character);
       if (type === 'character_info_updated' && message.characterInfo) replace('characterInfo', message.characterInfo);
@@ -921,6 +937,34 @@
       }
       if (this.mergeCharacterArray('characterAbilities', message.endCharacterAbilities, (item) => item?.abilityHrid)) {
         changed.push('characterAbilities');
+      }
+      const questUpdates = message.endCharacterQuests ?? message.characterQuests;
+      if (Array.isArray(questUpdates) && questUpdates.length) {
+        const getQuestId = (quest) => quest?.id ?? quest?.characterQuestID ?? quest?.characterQuestId;
+        const quests = [
+          ...(Array.isArray(raw.characterQuests) ? raw.characterQuests : [])
+        ];
+        for (const update of questUpdates) {
+          if (!update || typeof update !== 'object') continue;
+          const questId = getQuestId(update);
+          const index = questId == null ? -1 : quests.findIndex((quest) => getQuestId(quest) === questId);
+          const status = String(update.status ?? '').toLowerCase();
+          if (
+            update.isClaimed ||
+            update.claimed ||
+            update.isDeleted ||
+            update.deleted ||
+            update.isDiscarded ||
+            status.includes('claimed') ||
+            status.includes('discarded')
+          ) {
+            if (index >= 0) quests.splice(index, 1);
+            continue;
+          }
+          if (index >= 0) quests[index] = {...quests[index], ...update};
+          else quests.push({...update});
+        }
+        replace('characterQuests', quests);
       }
       if (
         type === 'achievements_updated' &&
@@ -1639,35 +1683,81 @@
   }
 
   // market-data-service
+  const MARKET_DATA_REFRESH_INTERVAL_MS = 60 * 1000;
+  const MARKET_DATA_REQUEST_TIMEOUT_MS = 20 * 1000;
+  const MARKET_VALUES_MAX_ATTEMPTS = 3;
+  const MARKET_VALUES_RETRY_DELAY_MS = 75 * 1000;
+  const MARKET_VALUES_UPDATED_EVENT = 'mst:market:values-updated';
+
   class MarketDataService {
     constructor(ctx) {
       this.ctx = ctx;
       this.marketData = {};
       this.marketTimestamp = 0;
+      this.marketLoadPromise = null;
+      this.marketLoadStartedAt = 0;
+      this.marketLoadSnapshot = null;
+      this.marketLoadError = null;
       // 官方市场价值（市场指导价）：0814 更新后游戏在 localStorage 维护，
       // 挂单与最近成交都缺失时用它兜底，避免完全缺价物品按 0 估值。
       this.marketItemValues = {};
+      this.marketValuesVersion = 0;
+      this.marketValuesRefreshPromise = null;
+      this.marketValuesRefreshRequested = false;
+      this.marketValuesRefreshTargetVersion = 0;
+      this.marketValuesRefreshForce = false;
+      this.marketMessageHandler = (event) => this.applyMarketMessage(event.detail);
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('mst:ws:message', this.marketMessageHandler);
+      }
     }
 
-    async load() {
+    load() {
       this.loadMarketItemValues();
-      // 优先复用 MWITools 市场缓存，减少重复请求并保证购物车价格口径一致。
-      const mwiToolsData = this._readMWIToolsMarketData();
-      if (mwiToolsData) {
-        this._applyMarketData(mwiToolsData);
-        return mwiToolsData;
+      if (this.marketLoadPromise) return this.marketLoadPromise;
+      const now = Date.now();
+      const elapsed = now - this.marketLoadStartedAt;
+      // 行情只在用户打开依赖它的功能时按需读取；同页 60 秒内复用本次结果，
+      // 避免连续打开多个计算器时反复下载同一份静态行情。
+      if (this.marketLoadStartedAt && elapsed >= 0 && elapsed < MARKET_DATA_REFRESH_INTERVAL_MS) {
+        if (this.marketLoadError) return Promise.reject(this.marketLoadError);
+        if (this.marketLoadSnapshot) return Promise.resolve(this.marketLoadSnapshot);
       }
+      this.marketLoadStartedAt = now;
+      this.marketLoadError = null;
+      const promise = this._loadMarketData()
+        .then((data) => {
+          this.marketLoadSnapshot = data;
+          return data;
+        })
+        .catch((error) => {
+          this.marketLoadError = error;
+          throw error;
+        })
+        .finally(() => {
+          if (this.marketLoadPromise === promise) this.marketLoadPromise = null;
+        });
+      this.marketLoadPromise = promise;
+      return promise;
+    }
 
-      const cached = this._readCache();
-      if (cached) {
-        this._applyMarketData(cached);
-        return cached;
+    async _loadMarketData() {
+      // 当前入口的官方行情是评分与计算器唯一实时来源。缓存只用于请求失败兜底：
+      // 第三方缓存可能保留官方已下架的旧报价（例如某物品订单簿整行仍存在），
+      // 若优先读取会让装备资产估值继续命中过期挂单，和 MWITools 自身的新请求结果不一致。
+      try {
+        const data = await this._fetchMarketData();
+        this._writeCache(data);
+        this._applyMarketData(data);
+        return data;
+      } catch (error) {
+        const cached = this._readCache() || this._readMWIToolsMarketData();
+        if (cached) {
+          this._applyMarketData(cached);
+          return cached;
+        }
+        throw error;
       }
-
-      const data = await this._fetchMarketData();
-      this._writeCache(data);
-      this._applyMarketData(data);
-      return data;
     }
 
     getPrice(itemHrid, level = 0) {
@@ -1695,6 +1785,164 @@
       return Number.isFinite(value) && value > 0 ? value : 0;
     }
 
+    // 与游戏的 market_item_values_updated / market_item_order_books_updated 同步：
+    // 房屋与技能使用实时指导价，装备估值快照仍由 BuildScoreService 单独冻结。
+    // 游戏的消息只带版本号，收到后从当前入口域名自己的 market_values.json 拉取；
+    // 旧式消息若直接附带完整 marketItemValues 也兼容。
+    applyMarketMessage(message) {
+      if (!message || typeof message !== 'object') return;
+      if (message.type === 'market_item_values_updated') {
+        const version = Number(message.marketValuesVersion) || 0;
+        if (message.marketItemValues && typeof message.marketItemValues === 'object') {
+          this.marketItemValues = message.marketItemValues;
+          if (version > 0) this.marketValuesVersion = version;
+          this._notifyMarketValuesUpdated('message');
+          return;
+        }
+        if (version > this.marketValuesVersion || message.force) {
+          return this.refreshMarketItemValues(version, Boolean(message.force));
+        }
+        return;
+      }
+      if (message.type !== 'market_item_order_books_updated') return;
+      const orderBookPayload = message.marketItemOrderBooks ?? message;
+      const itemHrid = orderBookPayload?.itemHrid;
+      if (!itemHrid || !orderBookPayload.marketValues) return;
+      this.marketItemValues[itemHrid] = {
+        ...(this.marketItemValues[itemHrid] || {}),
+        ...orderBookPayload.marketValues
+      };
+      this._notifyMarketValuesUpdated('order_book');
+    }
+
+    // 游戏新版用紧凑数组发布指导价：{itemId: [level0, level1, ...]}。
+    // 仅在值 > 0 时保留，并展开成 MST 内部使用的 {'/items/id': {level: value}}。
+    _expandMarketItemValuesWire(payload) {
+      const rawValues = payload?.marketItemValues;
+      if (!rawValues || typeof rawValues !== 'object' || Array.isArray(rawValues)) return {};
+      const expanded = {};
+      for (const [
+        rawHrid, rawEntry
+      ] of Object.entries(rawValues)) {
+        if (!rawHrid) continue;
+        const itemHrid = rawHrid.startsWith('/items/') ? rawHrid : `/items/${rawHrid}`;
+        const levels = {};
+        if (Array.isArray(rawEntry)) {
+          rawEntry.forEach((rawValue, level) => {
+            const value = Number(rawValue);
+            if (Number.isFinite(value) && value > 0) levels[String(level)] = value;
+          });
+        } else if (rawEntry && typeof rawEntry === 'object') {
+          for (const [
+            level, rawValue
+          ] of Object.entries(rawEntry)) {
+            const value = Number(rawValue);
+            if (Number.isFinite(value) && value > 0) levels[level] = value;
+          }
+        }
+        if (Object.keys(levels).length) expanded[itemHrid] = levels;
+      }
+      return expanded;
+    }
+
+    refreshMarketItemValues(version = 0, force = false) {
+      this.marketValuesRefreshTargetVersion = Math.max(
+        this.marketValuesRefreshTargetVersion,
+        Math.max(0, Number(version) || 0)
+      );
+      this.marketValuesRefreshForce = this.marketValuesRefreshForce || Boolean(force);
+      this.marketValuesRefreshRequested = true;
+      if (this.marketValuesRefreshPromise) return this.marketValuesRefreshPromise;
+      const promise = this._drainMarketItemValuesRefreshes().finally(() => {
+        if (this.marketValuesRefreshPromise === promise) this.marketValuesRefreshPromise = null;
+      });
+      this.marketValuesRefreshPromise = promise;
+      return promise;
+    }
+
+    // 新版本消息在请求期间到达时不并发下载：只记录最高目标版本，当前请求结束后再按需补一次。
+    async _drainMarketItemValuesRefreshes() {
+      let changed = false;
+      while (this.marketValuesRefreshRequested) {
+        const version = this.marketValuesRefreshTargetVersion;
+        const force = this.marketValuesRefreshForce;
+        this.marketValuesRefreshTargetVersion = 0;
+        this.marketValuesRefreshForce = false;
+        this.marketValuesRefreshRequested = false;
+        if (!force && version > 0 && version <= this.marketValuesVersion) continue;
+        let attempts = 0;
+        while (true) {
+          try {
+            if (await this._fetchMarketItemValues(version, force)) changed = true;
+            break;
+          } catch (error) {
+            attempts += 1;
+            console.warn('[MST] 获取官方市场价值失败:', error);
+            // 新消息已经带来更高目标时直接交给外层循环，避免继续重试过期版本。
+            if (this.marketValuesRefreshRequested || attempts >= this._getMarketValuesMaxAttempts()) break;
+            await this._waitForMarketValuesRetry();
+            if (this.marketValuesRefreshRequested) break;
+          }
+        }
+      }
+      return changed;
+    }
+
+    async _fetchMarketItemValues(version = 0, force = false) {
+      const {CONFIG} = this.ctx;
+      const baseUrl = CONFIG?.MARKET_VALUES_URL;
+      if (!baseUrl) return false;
+      const url = Number(version) > 0 ? `${baseUrl}?v=${encodeURIComponent(version)}` : baseUrl;
+      const payload = await this._fetchJson(url);
+      const payloadVersion = Number(payload?.marketValuesVersion) || 0;
+      if (payloadVersion > 0 && payloadVersion < version) {
+        throw new Error(`market values version ${payloadVersion} behind announced ${version}`);
+      }
+      if (!force && payloadVersion > 0 && payloadVersion <= this.marketValuesVersion) return false;
+      const expanded = this._expandMarketItemValuesWire(payload);
+      if (!Object.keys(expanded).length) return false;
+      this.marketItemValues = expanded;
+      this.marketValuesVersion = payloadVersion || this.marketValuesVersion;
+      this._notifyMarketValuesUpdated('fetch');
+      return true;
+    }
+
+    _getMarketValuesMaxAttempts() {
+      const configured = Number(this.ctx.CONFIG?.MARKET_VALUES_MAX_ATTEMPTS);
+      return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : MARKET_VALUES_MAX_ATTEMPTS;
+    }
+
+    _getMarketValuesRetryDelay() {
+      const configured = Number(this.ctx.CONFIG?.MARKET_VALUES_RETRY_DELAY_MS);
+      return Number.isFinite(configured) && configured >= 0 ? configured : MARKET_VALUES_RETRY_DELAY_MS;
+    }
+
+    _waitForMarketValuesRetry() {
+      const delay = this._getMarketValuesRetryDelay();
+      return delay > 0 ? new Promise((resolve) => setTimeout(resolve, delay)) : Promise.resolve();
+    }
+
+    _notifyMarketValuesUpdated(source) {
+      if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+      const EventConstructor =
+        typeof CustomEvent === 'function'
+          ? CustomEvent
+          : typeof this.ctx.pageWindow?.CustomEvent === 'function'
+            ? this.ctx.pageWindow.CustomEvent
+            : null;
+      if (!EventConstructor) return;
+      try {
+        window.dispatchEvent(
+          new EventConstructor(MARKET_VALUES_UPDATED_EVENT, {
+            detail: {
+              source,
+              version: this.marketValuesVersion
+            }
+          })
+        );
+      } catch {}
+    }
+
     loadMarketItemValues() {
       const {pageWindow} = this.ctx;
       try {
@@ -1707,6 +1955,7 @@
             const parsed = localStorageUtil.getMarketItemValues();
             if (parsed?.marketItemValues) {
               this.marketItemValues = parsed.marketItemValues;
+              this.marketValuesVersion = Number(parsed.marketValuesVersion) || this.marketValuesVersion;
               return;
             }
           } catch (error) {
@@ -1718,6 +1967,7 @@
         const parsed = this._parseMarketItemValues(raw);
         if (parsed?.marketItemValues) {
           this.marketItemValues = parsed.marketItemValues;
+          this.marketValuesVersion = Number(parsed.marketValuesVersion) || this.marketValuesVersion;
         }
       } catch (error) {
         console.warn('[MST] 读取官方市场价值失败:', error);
@@ -1797,31 +2047,59 @@
     }
 
     async _fetchMarketData() {
-      const {CONFIG, GmApi} = this.ctx;
+      return this._fetchJson(this.ctx.CONFIG.MARKET_URL);
+    }
+
+    async _fetchJson(url) {
+      const {GmApi} = this.ctx;
       const request = GmApi?.xmlHttpRequestApi();
 
       if (!request) {
-        const response = await fetch(CONFIG.MARKET_URL, {cache: 'no-store'});
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.json();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer =
+          controller && typeof setTimeout === 'function'
+            ? setTimeout(() => controller.abort(), MARKET_DATA_REQUEST_TIMEOUT_MS)
+            : null;
+        try {
+          const response = await fetch(url, {cache: 'no-store', signal: controller?.signal});
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return await response.json();
+        } catch (error) {
+          if (error?.name === 'AbortError') throw new Error('timeout');
+          throw error;
+        } finally {
+          if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+        }
       }
 
       return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (callback, value) => {
+          if (settled) return;
+          settled = true;
+          callback(value);
+        };
+        const handleResponse = (response) => {
+          let parsed;
+          try {
+            parsed = JSON.parse(response.responseText);
+          } catch (error) {
+            finish(reject, error);
+            return;
+          }
+          finish(resolve, parsed);
+        };
         const result = GmApi.xmlHttpRequest({
           method: 'GET',
-          url: CONFIG.MARKET_URL,
+          url,
           headers: {'Content-Type': 'application/json'},
-          onload: (response) => {
-            try {
-              resolve(JSON.parse(response.responseText));
-            } catch (error) {
-              reject(error);
-            }
-          },
-          onerror: reject
+          timeout: MARKET_DATA_REQUEST_TIMEOUT_MS,
+          onload: handleResponse,
+          onerror: (error) => finish(reject, error),
+          ontimeout: () => finish(reject, new Error('timeout'))
         });
         if (result?.then) {
-          result.then((response) => resolve(JSON.parse(response.responseText))).catch(reject);
+          result.then(handleResponse).catch((error) => finish(reject, error));
         }
       });
     }
@@ -1873,7 +2151,7 @@
     houseCalculatorHelpTitle: {zh: '查看房屋升级说明', en: 'View house upgrade instructions'},
     houseCalculatorHelp: {
       zh: '使用：勾选需要升级的房屋，分别设置每个房屋的起始等级和目标等级；也可以用顶部批量等级快速设置。起始等级可选 0（房间未建造，即游戏里显示“未建造”的等级，从 0 级起算会包含建到 1 级的材料），会优先读取当前角色房屋数据，重置等级会恢复为当前读取到的房屋等级。\n\n计算：未勾选任何房屋时不会计算材料。每个房屋按官方升级配置逐级累加材料，并结合当前背包库存计算缺口；结果会显示升级房屋、市场数据时间、材料种类、缺少数量、总价值、所需金币、已有材料价值和缺口价值。\n\n操作：物品显示格式可在名称和 HRID 之间切换，导出 CSV 会导出当前计算结果。MWITools 购物车就绪后，可以把缺失材料加入购物车；只会加入缺口材料，不会自动下单。\n\n限制：房屋数据、库存和市场价格来自当前游戏页面已加载数据；市场缺价时对应价值可能为 0 或不完整。',
-      en: "Usage: Select the house rooms to upgrade, then set each room's start and target levels. The batch level controls can quickly set multiple rows. Start levels accept 0 for rooms that are not built yet (the level shown as not built in game, which includes the materials needed to reach level 1), prefer the current character house data, and Reset Levels restores the levels currently read from the game.\n\nCalculation: No materials are calculated until at least one room is selected. Each selected room sums official upgrade costs level by level, then compares them with current inventory to calculate shortages. Results include selected upgrades, market data time, material types, missing quantity, total value, required coins, owned material value, and shortfall value.\n\nActions: Item display can switch between names and HRIDs, and Export CSV exports the current result. When MWI Market Mate is installed and ready, missing materials can be added to its cart; only shortages are added, and no orders are placed automatically.\n\nLimits: House data, inventory, and market prices come from the data currently loaded on the game page. Missing market prices can make related values 0 or incomplete."
+      en: "Usage: Select the house rooms to upgrade, then set each room's start and target levels. The batch level controls can quickly set multiple rows. Start levels accept 0 for rooms that are not built yet (the level shown as not built in game, which includes the materials needed to reach level 1), prefer the current character house data, and Reset Levels restores the levels currently read from the game.\n\nCalculation: No materials are calculated until at least one room is selected. Each selected room sums official upgrade costs level by level, then compares them with current inventory to calculate shortages. Results include selected upgrades, market data time, material types, missing quantity, total value, required coins, owned material value, and shortfall value.\n\nActions: Item display can switch between names and HRIDs, and Export CSV exports the current result. When the MWITools cart is ready, missing materials can be added to the cart; only shortages are added, and no orders are placed automatically.\n\nLimits: House data, inventory, and market prices come from the data currently loaded on the game page. Missing market prices can make related values 0 or incomplete."
     },
     trigger: {zh: '升级计算器', en: 'Upgrade Calculator'},
     selectLife: {zh: '生活', en: 'Skilling'},
@@ -2272,14 +2550,15 @@
   const DUNGEON_CALCULATOR_MESSAGES = {
     dungeonCalculatorHelpTitle: {zh: '查看地下城收益说明', en: 'View dungeon profit instructions'},
     dungeonCalculatorHelp: {
-      zh: '使用：选择地下城、难度、队伍人数和单次耗时；每日固定按 24 小时计算。每日药品/饮料成本可留空，填写时单位为 M。工匠茶和暴饮之囊只影响制作钥匙成本，暴饮之囊需要勾选后才会按所选强化等级生效。\n\n期望：每日轮次 = 1440 ÷ 单次耗时，计算保留完整精度。普通宝箱按官方公式 5 ÷ 队伍人数 × (1 + 29.5% 战斗掉落数量)计算，5 人时每车 1.295 个；T0 不掉精炼宝箱，T1 精炼宝箱为每车普通宝箱 × 0.33，T2 为每车普通宝箱。门票数量等于普通宝箱期望数量，数量显示最多保留两位小数并去掉末尾 0。\n\n成本：默认同时展示制作钥匙和购买钥匙。制作钥匙读取官方配方并受工匠茶、暴饮之囊影响；购买钥匙读取门票和开箱钥匙的成品市场价。材料成本区只显示买入方向，预期产出区只显示卖出方向。自定义模式可选择钥匙来源、买入档位和卖出档位；左侧保留所选来源的区间，右侧显示自定义组合。\n\n收益：宝箱内容按官方掉落率和平均数量递归展开，重复物品会合并，嵌套宝箱会继续展开。“掉落物”页签按官方宝箱的掉落物列表直接展示（不递归展开嵌套宝箱），普通/精炼宝箱各一小节，每行列出掉率/掉落数量、期望数量（悬浮查看计算公式）与按市场报价税前折算的价值。每日普通/精炼宝箱产出完全按市场报价税前计算（不扣税）。“收益扣除市场税”默认勾选，卖出收入按市场税扣除（普通物品 {0}%、牛铃/牛铃袋 {1}%）；不勾选时所有物品都按市场报价直接计算，不扣任何税。勾选“披风不计算收益”后，所有背部装备产物按 0 估值；勾选“牛铃不计算收益”后，牛铃与牛铃袋产物按 0 估值。单个普通宝箱收益会扣除单箱分摊的门票和普通开箱钥匙成本；单个精炼宝箱收益只扣除精炼开箱钥匙成本。每日期望收益按单箱收益乘每日宝箱数量汇总后，再扣除每日药品/饮料成本；每车期望收益等于每日期望收益除以每日轮次。\n\n限制：通关耗时和队伍人数需要手动填写/选择，当前不会自动读取战斗耗时和队伍组成。结果是当前参数和市场价格下的确定性期望，不预测价格变化。完全缺价的物品按 0 估值并提示。\n\n批量模拟：点击顶部的“批量模拟”页签进入批量模拟，点击“单图模拟”回到单图模拟。批量第一行选项与单图模拟从“使用工匠茶”开始的选项一致，对列表内全部地图生效；第二行双击地下城卡片把地图加入列表，右侧展示市场数据时间；列表每行单独设置难度、队伍人数、单次耗时和每日药品/饮料成本，期望数量按“普通宝箱 / 精炼宝箱”分两行展示；“制作钥匙”与“购买钥匙”各分“左买/右卖”“右买/左卖”两列，单元格上行是每日总成本、下行是每日期望收益。序号列可拖动排序，列表默认展示四个地下城。勾选自定义模式后，“购买钥匙”区域直接改为按所选钥匙来源和买卖档位计算的自定义结果。单图和批量各自的参数都会随调整自动保存到本地（共用同一个存储键、两个模式分别保存），结果始终按当前市场数据重新计算，不会读取已保存的计算结果；恢复默认清空当前模式的已存配置并回到默认参数（批量恢复为四个默认地图）。',
-      en: 'Usage: Select a dungeon, tier, party size, and clear time. Every day uses a fixed 24-hour calculation. Daily food/drink cost is optional and entered in millions. Artisan Tea and Guzzling Pouch affect crafted-key costs only; Guzzling Pouch applies only when its checkbox is enabled and uses the selected enhancement level.\n\nExpectation: Daily runs = 1440 ÷ clear time, kept at full precision for calculation. Normal Chests use the official formula 5 ÷ Party Size × (1 + 29.5% Combat Drop Quantity); at Party Size 5 that is 1.295 per run. T0 has no Refinement Chest; T1 uses Normal Chests × 0.33 per run; T2 uses the Normal Chest expectation per run. Entry Ticket quantity equals expected Normal Chest quantity, and displayed quantities use at most two decimals and hide trailing zeros.\n\nCosts: Crafted Keys and Purchased Keys are shown by default. Crafted-key costs use official recipes and are affected by Artisan Tea and Guzzling Pouch; purchased-key costs use finished Entry Ticket and Chest Key market prices. The Material Costs section shows purchase sides only, and Expected Output shows sale sides only. Custom Mode selects the key source, buy side, and sell side; the left columns keep the selected source range, while the right column shows the custom combination.\n\nProfit: Chest contents recursively use official drop rates and average quantities; duplicate items are combined and nested chests are expanded. The Loot tab lists the official chest drop entries directly (nested chests are not expanded), split into Normal and Refined Chest sections; each row shows drop rate / drop quantity, expected quantity (hover for the formula), and pretax value at quoted market prices. Daily Normal/Refinement Chest Output is valued at quoted market prices before tax (no tax deducted). Deduct Market Tax is enabled by default and sale revenue deducts the market tax (regular items {0}%, Cowbells and Cowbell Bags {1}%); when disabled, all items use quoted prices directly with no tax deducted. When Exclude Back Equipment Profit is enabled, all back-equipment output is valued at 0; when Exclude Cowbell Profit is enabled, Cowbell and Cowbell Bag output is valued at 0. Each Normal Chest Profit deducts allocated Entry Ticket and Normal Chest Key costs; each Refinement Chest Profit deducts its Refinement Chest Key cost. Daily Expected Profit multiplies per-chest profit by daily chest quantities, then deducts daily food/drink cost; Expected Profit per Run divides it by Daily Runs.\n\nLimits: Clear time is entered manually and party size is selected manually; they are not read from combat automatically. Results are deterministic expectations at current parameters and market prices and do not predict price changes. Items with no valid price are valued at 0 and reported.\n\nBatch simulation: click the Batch Simulation tab on top to switch modes; click Single Map to return. Its first option row mirrors the Single Map options starting from Use Artisan Tea and applies to every map in the list. Double-click a dungeon card in the second row to add a map; the market data time sits on the right. Each list row has its own tier, party size, clear time, and daily food/drink cost, and expected quantity lists Normal and Refined chests on two lines. Craft Keys and Buy Keys each split into Ask Buy/Bid Sell and Bid Buy/Ask Sell columns; every cell shows the daily total cost on the first line and the daily expected profit on the second line. Drag the Sequence cell to reorder rows, and the list defaults to all four dungeons. With Custom Mode enabled, the Buy Keys area directly shows the custom result for the selected key source and trade sides. Parameters of both modes are saved locally automatically as you adjust them (one shared storage key with separate sections for Single Map and Batch), and results are always recalculated from the current market data; saved results are never reused. Restore Defaults removes the stored config of the currently active mode and returns to default parameters (Batch restores the four default dungeons).'
+      zh: '使用：选择地下城、难度、队伍人数和单次耗时；每日固定按 24 小时计算。每日药品/饮料成本可留空，填写时单位为 M。工匠茶和暴饮之囊只影响制作钥匙成本，暴饮之囊需要勾选后才会按所选强化等级生效。\n\n期望：每日轮次 = 1440 ÷ 单次耗时，计算保留完整精度。普通宝箱按官方公式 5 ÷ 队伍人数 × (1 + 29.5% 战斗掉落数量)计算，5 人时每车 1.295 个；T0 不掉精炼宝箱，T1 精炼宝箱为每车普通宝箱 × 0.36，T2 为每车普通宝箱。通关奖励掉落（如纯净符文）在 T0 为 0，T1/T2 按官方概率掉落，不随宝箱数量或队伍人数缩放。门票数量等于普通宝箱期望数量，数量显示最多保留两位小数并去掉末尾 0。\n\n成本：默认同时展示制作钥匙和购买钥匙。制作钥匙读取官方配方并受工匠茶、暴饮之囊影响；购买钥匙读取门票和开箱钥匙的成品市场价。材料成本区只显示买入方向，预期产出区只显示卖出方向。自定义模式可选择钥匙来源、买入档位和卖出档位；左侧保留所选来源的区间，右侧显示自定义组合。\n\n收益：宝箱内容按官方掉落率和平均数量递归展开，重复物品会合并，嵌套宝箱会继续展开；通关概率掉落直接取自官方奖励表，按每日轮次与生效掉率独立计算，不与宝箱数量、队伍人数或开箱钥匙挂钩。每日普通/精炼宝箱产出和通关掉落产出完全按市场报价税前计算（不扣税）。“掉落物”页签按普通宝箱、精炼宝箱、通关奖励三类分别展示（不递归展开嵌套宝箱）：宝箱行按每日该箱数量 × 掉率 × 平均掉落数量计算，通关奖励行按每日轮次 × 掉率 × 平均掉落数量计算；每行列出掉率/掉落数量、期望数量（悬浮查看计算公式）与按市场报价税前折算的价值。“收益扣除市场税”默认勾选，卖出收入按市场税扣除（普通物品 {0}%、牛铃/牛铃袋 {1}%）；不勾选时所有物品都按市场报价直接计算，不扣任何税。勾选“披风不计算收益”后，所有背部装备产物按 0 估值；勾选“牛铃不计算收益”后，牛铃与牛铃袋产物按 0 估值。单个普通宝箱收益会扣除单箱分摊的门票和普通开箱钥匙成本；单个精炼宝箱收益只扣除精炼开箱钥匙成本。每日期望收益按单箱收益乘每日宝箱数量汇总，再加通关掉落的税后收入，最后扣除每日药品/饮料成本；每车期望收益等于每日期望收益除以每日轮次。\n\n限制：通关耗时和队伍人数需要手动填写/选择，当前不会自动读取战斗耗时和队伍组成。结果是当前参数和市场价格下的确定性期望，不预测价格变化。完全缺价的物品按 0 估值并提示。\n\n批量模拟：点击顶部的“批量模拟”页签进入批量模拟，点击“单图模拟”回到单图模拟。批量第一行选项与单图模拟从“使用工匠茶”开始的选项一致，对列表内全部地图生效；第二行双击地下城卡片把地图加入列表，右侧展示市场数据时间；列表每行单独设置难度、队伍人数、单次耗时和每日药品/饮料成本，期望数量按“普通宝箱 / 精炼宝箱”分两行展示；“制作钥匙”与“购买钥匙”各分“左买/右卖”“右买/左卖”两列，单元格上行是每日总成本、下行是每日期望收益。序号列可拖动排序，列表默认展示全部官方地下城。勾选自定义模式后，“购买钥匙”区域直接改为按所选钥匙来源和买卖档位计算的自定义结果。单图和批量各自的参数都会随调整自动保存到本地（共用同一个存储键、两个模式分别保存），结果始终按当前市场数据重新计算，不会读取已保存的计算结果；恢复默认清空当前模式的已存配置并回到默认参数（批量恢复为全部官方默认地图）。',
+      en: 'Usage: Select a dungeon, tier, party size, and clear time. Every day uses a fixed 24-hour calculation. Daily food/drink cost is optional and entered in millions. Artisan Tea and Guzzling Pouch affect crafted-key costs only; Guzzling Pouch applies only when its checkbox is enabled and uses the selected enhancement level.\n\nExpectation: Daily runs = 1440 ÷ clear time, kept at full precision for calculation. Normal Chests use the official formula 5 ÷ Party Size × (1 + 29.5% Combat Drop Quantity); at Party Size 5 that is 1.295 per run. T0 has no Refinement Chest; T1 uses Normal Chests × 0.36 per run; T2 uses the Normal Chest expectation per run. Clear reward drops such as Purity Rune have a 0% chance at T0 and drop by the official chance at T1/T2, independent of chest quantity and party size. Entry Ticket quantity equals expected Normal Chest quantity, and displayed quantities use at most two decimals and hide trailing zeros.\n\nCosts: Crafted Keys and Purchased Keys are shown by default. Crafted-key costs use official recipes and are affected by Artisan Tea and Guzzling Pouch; purchased-key costs use finished Entry Ticket and Chest Key market prices. The Material Costs section shows purchase sides only, and Expected Output shows sale sides only. Custom Mode selects the key source, buy side, and sell side; the left columns keep the selected source range, while the right column shows the custom combination.\n\nProfit: Chest contents recursively use official drop rates and average quantities; duplicate items are combined and nested chests are expanded. Direct clear rewards use the official reward table and are calculated independently from daily runs and their effective drop rates, with no scaling by chest count, party size, or chest keys. Daily Normal/Refinement Chest Output and Clear Reward Output are valued at quoted market prices before tax (no tax deducted). The Loot tab groups Normal Chests, Refined Chests, and Clear Rewards separately without recursively expanding nested chests: chest rows use daily chests × drop rate × average quantity, while clear-reward rows use daily runs × drop rate × average quantity; each row shows drop rate / drop quantity, expected quantity (hover for the formula), and pretax value at quoted market prices. Deduct Market Tax is enabled by default and sale revenue deducts the market tax (regular items {0}%, Cowbells and Cowbell Bags {1}%); when disabled, all items use quoted prices directly with no tax deducted. When Exclude Back Equipment Profit is enabled, all back-equipment output is valued at 0; when Exclude Cowbell Profit is enabled, Cowbell and Cowbell Bag output is valued at 0. Each Normal Chest Profit deducts allocated Entry Ticket and Normal Chest Key costs; each Refinement Chest Profit deducts its Refinement Chest Key cost. Daily Expected Profit multiplies per-chest profit by daily chest quantities, then adds Clear Reward revenue and deducts daily food/drink cost; Expected Profit per Run divides it by Daily Runs.\n\nLimits: Clear time is entered manually and party size is selected manually; they are not read from combat automatically. Results are deterministic expectations at current parameters and market prices and do not predict price changes. Items with no valid price are valued at 0 and reported.\n\nBatch simulation: click the Batch Simulation tab on top to switch modes; click Single Map to return. Its first option row mirrors the Single Map options starting from Use Artisan Tea and applies to every map in the list. Double-click a dungeon card in the second row to add a map; the market data time sits on the right. Each list row has its own tier, party size, clear time, and daily food/drink cost, and expected quantity lists Normal and Refined chests on two lines. Craft Keys and Buy Keys each split into Ask Buy/Bid Sell and Bid Buy/Ask Sell columns; every cell shows the daily total cost on the first line and the daily expected profit on the second line. Drag the Sequence cell to reorder rows, and the list defaults to all official dungeons. With Custom Mode enabled, the Buy Keys area directly shows the custom result for the selected key source and trade sides. Parameters of both modes are saved locally automatically as you adjust them (one shared storage key with separate sections for Single Map and Batch), and results are always recalculated from the current market data; saved results are never reused. Restore Defaults removes the stored config of the currently active mode and returns to default parameters (Batch restores all official default dungeons).'
     },
     dungeon: {zh: '地下城', en: 'Dungeon'},
     dungeonNameChimericalDen: {zh: '奇幻洞穴', en: 'Chimerical Den'},
     dungeonNameSinisterCircus: {zh: '阴森马戏团', en: 'Sinister Circus'},
     dungeonNameEnchantedFortress: {zh: '秘法要塞', en: 'Enchanted Fortress'},
     dungeonNamePirateCove: {zh: '海盗基地', en: 'Pirate Cove'},
+    dungeonNameConstellationTemple: {zh: '星座神殿', en: 'Constellation Temple'},
     difficultyTier: {zh: '难度', en: 'Tier'},
     partySize: {zh: '队伍人数', en: 'Party Size'},
     clearTimeMinutes: {zh: '单次耗时（分钟）', en: 'Clear Time (min)'},
@@ -2324,6 +2603,7 @@
     refinementChestRevenue: {zh: '单个精炼宝箱收益', en: 'Refinement Chest Profit (Each)'},
     normalChestDailyOutput: {zh: '每日普通宝箱产出', en: 'Daily Normal Chest Output'},
     refinementChestDailyOutput: {zh: '每日精炼宝箱产出', en: 'Daily Refinement Chest Output'},
+    directRewardDailyOutput: {zh: '每日通关掉落产出', en: 'Daily Clear Reward Output'},
     netProfit: {zh: '每日期望收益', en: 'Daily Expected Profit'},
     profitPerRun: {zh: '每车期望收益', en: 'Expected Profit per Run'},
     ticketUnitPrice: {zh: '门票单位成本', en: 'Entry Unit Cost'},
@@ -2342,12 +2622,18 @@
     expectedQuantity: {zh: '期望数量', en: 'Expected Quantity'},
     normalChestLoot: {zh: '普通宝箱掉落物', en: 'Normal Chest Drops'},
     refinementChestLoot: {zh: '精炼宝箱掉落物', en: 'Refined Chest Drops'},
+    directDungeonLoot: {zh: '通关奖励掉落物', en: 'Clear Reward Drops'},
     chestDropsPerDay: {zh: '{0} 个/天', en: '{0} per day'},
+    directDropsPerDay: {zh: '每日 {0} 次，与宝箱独立', en: '{0} runs/day, independent of chests'},
     normalChest: {zh: '普通宝箱', en: 'Normal Chest'},
     refinementChest: {zh: '精炼宝箱', en: 'Refined Chest'},
     expectedQuantityFormula: {
       zh: '期望数量 = {0} 个{1} × {2} × ({3}+{4})÷2',
       en: 'Expected = {0} {1} × {2} × ({3}+{4})÷2'
+    },
+    directExpectedQuantityFormula: {
+      zh: '期望数量 = {0} 次/天 × {1} × ({2}+{3})÷2',
+      en: 'Expected = {0} runs/day × {1} × ({2}+{3})÷2'
     },
     expectedQuantityResult: {zh: '= {0}', en: '= {0}'},
     simTabSingle: {zh: '单图模拟', en: 'Single Map'},
@@ -2420,8 +2706,8 @@
     noComparableAttributes: {zh: '所选装备没有可对比属性', en: 'The selected equipment has no comparable stats'},
     equipmentComparisonHelpTitle: {zh: '查看装备提升说明', en: 'View equipment comparison instructions'},
     equipmentComparisonHelp: {
-      zh: '使用：先选择职业方案，再选择基准装备和同一穿戴位置的对比装备；可比较同名装备的不同强化等级。基准装备优先使用当前已穿戴的适用装备，其他默认按方案配置。属性差异、DPS、装备价格差和每 10M 金币 DPS 提升会自动计算。\n\n方案：除所选装备外，使用对应职业的 +10 单刷战斗套装、+5 贤者三件套、暴饮之囊、固定食物和职业咖啡；技能等级固定为 4/6/6/6/6。战斗等级和房屋等级使用当前角色数据，不计入角色成就增益。背部、护符和 Trinket 不参与 DPS，对比列表不展示护符、Trinket 和生活工具。\n\n原理：先构建两套除所选装备外完全一致的完整配装，再使用相同固定随机种子分别模拟。DPS 为总伤害除以模拟时间；DPS 提升为对比 DPS 相对基准 DPS 的变化比例，用来尽量隔离所选装备的影响。\n\n计算：每套配装使用 5 个固定随机种子，对不会死亡、不会攻击的标准目标模拟 3 小时。装备价格差只计算被比较的两件装备；只有 DPS 提升、价格差为正且市场价格完整时，才计算每 10M 金币 DPS 提升。\n\n限制：只能比较同一穿戴位置且符合当前职业战斗风格的装备。结果是标准环境下的相对比较，不包含具体战区怪物、敌方攻击、战斗时长和队伍配置造成的影响。',
-      en: "Usage: Choose a combat preset, then select baseline and comparison equipment for the same slot. The same item can be compared at different enhancement levels. Baseline equipment prefers currently equipped compatible items; other slots use the preset. Stat differences, DPS, price difference, and DPS gain per 10M coins are calculated automatically.\n\nBuild: Except for the selected item, the simulation uses the preset's +10 solo combat set, +5 Philosopher accessories, Guzzling Pouch, fixed food, and preset combat coffees; abilities are fixed at 4/6/6/6/6. Current combat levels and house rooms come from the character; character achievement buffs are not counted. Back, charms, and trinkets do not affect DPS here, and charms, trinkets, and skilling tools are not shown in the comparison list.\n\nPrinciple: Two complete builds are created with every setting identical except the selected item, then simulated with the same fixed random seeds. DPS is total damage divided by simulated time, and DPS gain is the comparison DPS relative to baseline DPS, isolating the selected item as much as possible.\n\nCalculation: Each build is simulated locally for 3 hours against an immortal standard target that does not attack, using 5 fixed random seeds. Price difference compares only the two selected items. DPS gain per 10M coins is calculated only when DPS increases, the price difference is positive, and both market prices are available.\n\nLimits: Equipment must use the same slot and be compatible with the selected combat style. Results are relative comparisons in a standard environment and do not include specific enemies, incoming attacks, encounter duration, or party composition."
+      zh: '使用：先选择职业方案，再选择基准装备和同一穿戴位置的对比装备；可比较同名装备的不同强化等级。基准装备优先使用当前已穿戴的适用装备，其他默认按方案配置。属性差异、DPS、装备价格差和每 10M 金币 DPS 提升会自动计算。\n\n方案：除所选装备外，使用对应职业的 +10 单刷战斗套装、+5 贤者三件套、暴饮之囊、固定食物和职业咖啡；技能等级固定为 4/6/6/6/6。战斗等级和房屋等级使用当前角色数据，不计入角色成就增益。背部、护符和 Trinket 不参与 DPS，对比列表不展示护符、Trinket 和生活工具。腰带可参与价格与属性对比，但当前不模拟符石，因此其符石属性不产生 DPS 差异。\n\n原理：先构建两套除所选装备外完全一致的完整配装，再使用相同固定随机种子分别模拟。DPS 为总伤害除以模拟时间；DPS 提升为对比 DPS 相对基准 DPS 的变化比例，用来尽量隔离所选装备的影响。\n\n计算：每套配装使用 5 个固定随机种子，对不会死亡、不会攻击的标准目标模拟 3 小时。装备价格差只计算被比较的两件装备；只有 DPS 提升、价格差为正且市场价格完整时，才计算每 10M 金币 DPS 提升。\n\n限制：只能比较同一穿戴位置且符合当前职业战斗风格的装备。结果是标准环境下的相对比较，不包含具体战区怪物、敌方攻击、战斗时长和队伍配置造成的影响。',
+      en: "Usage: Choose a combat preset, then select baseline and comparison equipment for the same slot. The same item can be compared at different enhancement levels. Baseline equipment prefers currently equipped compatible items; other slots use the preset. Stat differences, DPS, price difference, and DPS gain per 10M coins are calculated automatically.\n\nBuild: Except for the selected item, the simulation uses the preset's +10 solo combat set, +5 Philosopher accessories, Guzzling Pouch, fixed food, and preset combat coffees; abilities are fixed at 4/6/6/6/6. Current combat levels and house rooms come from the character; character achievement buffs are not counted. Back, charms, and trinkets do not affect DPS here, and charms, trinkets, and skilling tools are not shown in the comparison list. Belts can be selected for price and stat comparison, but talismans are not simulated, so their talisman stats produce no DPS difference.\n\nPrinciple: Two complete builds are created with every setting identical except the selected item, then simulated with the same fixed random seeds. DPS is total damage divided by simulated time, and DPS gain is the comparison DPS relative to baseline DPS, isolating the selected item as much as possible.\n\nCalculation: Each build is simulated locally for 3 hours against an immortal standard target that does not attack, using 5 fixed random seeds. Price difference compares only the two selected items. DPS gain per 10M coins is calculated only when DPS increases, the price difference is positive, and both market prices are available.\n\nLimits: Equipment must use the same slot and be compatible with the selected combat style. Results are relative comparisons in a standard environment and do not include specific enemies, incoming attacks, encounter duration, or party composition."
     }
   };
 
@@ -2622,7 +2908,7 @@
     abilityCalculatorHelpTitle: {zh: '查看技能升级说明', en: 'View ability calculator instructions'},
     abilityCalculatorHelp: {
       zh: '使用：选择职业方案会清空列表并加入对应技能；预设等级会按列表顺序设置前五个技能的目标等级。也可以单独添加技能，并按中文、英文或 HRID 搜索。点击技能图标会关闭弹窗并跳转到对应技能书市场；MWITools 购物车就绪后，可以把需要购买的技能书加入购物车。\n\n限制：只能添加有对应技能书的技能，同一技能不能重复。起始等级范围为 0-199，目标等级范围为 1-200；目标等级不高于起点时无需购买技能书。缺少某侧市场价格时，只影响该侧总价显示。\n\n计算：默认从角色当前实际等级和经验百分比开始；勾选自定义起始等级后，从该等级 0% 经验开始。0 级技能额外计入 1 本解锁技能书。所需技能书显示到 0.1 本，购物车数量和价格计算按整本向上取整；合计行的技能书数量累加显示值，价格合计累加整本购买成本。',
-      en: 'Usage: Choosing a profession preset clears the list and adds its abilities. A level preset sets target levels for the first five abilities in list order. You can also add individual abilities and search by Chinese, English, or HRID. Clicking an ability icon closes the dialog and opens that ability book in the marketplace. When MWI Market Mate is installed and ready, required books can be added to its cart.\n\nLimits: Only abilities with a corresponding book can be added, and duplicates are not allowed. Start levels range from 0 to 199 and target levels from 1 to 200. No books are needed when the target does not exceed the start. Missing market prices only affect the total for that side.\n\nCalculation: By default, actual character level and XP percentage are used. With a custom start level, calculation begins at 0% XP of that level. A level-0 ability includes one extra unlock book. Required books display to 0.1, while cart quantity and price calculation round up to whole books. The total book row sums displayed quantities, and price totals sum whole-book purchase costs.'
+      en: 'Usage: Choosing a profession preset clears the list and adds its abilities. A level preset sets target levels for the first five abilities in list order. You can also add individual abilities and search by Chinese, English, or HRID. Clicking an ability icon closes the dialog and opens that ability book in the marketplace. When the MWITools cart is ready, required books can be added to the cart.\n\nLimits: Only abilities with a corresponding book can be added, and duplicates are not allowed. Start levels range from 0 to 199 and target levels from 1 to 200. No books are needed when the target does not exceed the start. Missing market prices only affect the total for that side.\n\nCalculation: By default, actual character level and XP percentage are used. With a custom start level, calculation begins at 0% XP of that level. A level-0 ability includes one extra unlock book. Required books display to 0.1, while cart quantity and price calculation round up to whole books. The total book row sums displayed quantities, and price totals sum whole-book purchase costs.'
     },
     searchAbility: {zh: '搜索中文、英文或 HRID', en: 'Search Chinese, English, or HRID'},
     experiencePerBook: {zh: '每本书技能经验', en: 'Ability Exp Per Book'},
@@ -2713,8 +2999,8 @@
       en: 'Copied — paste it into the Edible Tools script header'
     },
     marketHistoryHelpBridgePinned: {
-      zh: '上面的地址固定在提交 4851b02（桥接脚本 v1.2.0），内容不会随仓库更新而变；食用工具自身更新脚本后，需要重新加这一行。',
-      en: 'The URL is pinned to commit 4851b02 (bridge v1.2.0) and will not change; re-add the line after Edible Tools updates its own script.'
+      zh: '上面的地址固定在提交 86f4899（桥接脚本 v1.2.0），内容不会随仓库更新而变；食用工具自身更新脚本后，需要重新加这一行。',
+      en: 'The URL is pinned to commit 86f4899 (bridge v1.2.0) and will not change; re-add the line after Edible Tools updates its own script.'
     },
     marketHistoryHelpBridgeStep2: {
       zh: '在食用工具里导出：打开食用工具设置面板 → 银河奶牛数据库 → 市场数据，点「导出到 MST 交易记录」，得到 MWI_Market_History_from_Edible_Tools_<时间>.json。',
@@ -3130,12 +3416,12 @@
   function createSpriteService() {
     const SpriteService = {
       defaults: {
-        items: '/static/media/items_sprite.f58c9476.svg',
+        items: '/static/media/items_sprite.98a5518f.svg',
         skills: '/static/media/skills_sprite.3bb4d936.svg',
         abilities: '/static/media/abilities_sprite.fdd1b4de.svg',
-        actions: '/static/media/actions_sprite.e6388cbc.svg',
-        misc: '/static/media/misc_sprite.02869244.svg',
-        chatIcons: '/static/media/chat_icons_sprite.5a021815.svg'
+        actions: '/static/media/actions_sprite.cfc3a843.svg',
+        misc: '/static/media/misc_sprite.f194f31e.svg',
+        chatIcons: '/static/media/chat_icons_sprite.9c561469.svg'
       },
       markers: {
         items: 'items_sprite',
@@ -3933,7 +4219,7 @@
       attempts: 0,
 
       getApi() {
-        // 市场伴侣已整合进 MWITools，通过 window.MWITools.shopping 提供购物车 API。
+        // 购物车由 MWITools 通过 window.MWITools.shopping 提供公开 API。
         const api = pageWindow.MWITools?.shopping;
         return api && typeof api.addToCart === 'function' ? api : null;
       },
@@ -4111,7 +4397,7 @@
       // 帮助提示浮层是跨模块共用的同一个组件，类名不带模块前缀；
       // 浮层 id 只用于 aria-controls 关联，用递增序号保证同页多个弹窗不重号。
       const popoverId = `mst-help-popover-${++helpPopoverSequence}`;
-      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
       const triggerHost = document.createElement('span');
       triggerHost.className = 'mst-help-anchor';
       TemplateRenderer.render(
@@ -4229,33 +4515,32 @@
 
     parseClipboardCartText(text) {
       const replenish = {open: false, hour: 24};
-      const lines = String(text || '')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const replenishMatch = lines[0]?.match(/^补充(?<days>\d+(?:\.\d+)?)天$/);
+      let content = String(text || '');
+      const replenishMatch = content.match(/^\s*(补充(?<days>\d+(?:\.\d+)?)天)(?:\r?\n|$)/);
       if (replenishMatch) {
         replenish.open = true;
         replenish.hour = parseFloat(replenishMatch.groups.days) * 24;
-        replenish.match = lines.shift();
+        replenish.match = replenishMatch[1];
+        content = content.substring(replenishMatch[0].length);
       }
 
-      const countFirstPattern =
-        /^(?<limit>\+?)(?<count>\d+(?:\.\d+)?)(?<hour>\/h)?\s+(?<name>.+?)(?:\+(?<level>\d{0,2}))?$/i;
-      const nameFirstPattern =
-        /^(?<name>.+?)(?:\+(?<level>\d{0,2}))?\s+(?<limit>\+?)(?<count>\d+(?:\.\d+)?)(?<hour>\/h)?$/i;
+      // 保留原脚本的整段匹配：\s+ 要允许物品名与数量跨行，不能先按行拆开。
+      const itemPattern =
+        /(?:(?<=^|\r?\n)\s*?((\+?)(\d+(?:\.\d+)?)(\/[hH])?\s+(.+?)(?:\+(\d{0,2}))?)\s*?(?=$|\r?\n))|(?:(?<=^|\r?\n)\s*((.+?)(?:\+(\d{0,2}))?\s+(\+?)(\d+(?:\.\d+)?)(\/[hH])?)\s*?(?=$|\r?\n))/g;
       const items = [];
-      for (const line of lines) {
-        const match = line.match(countFirstPattern) || line.match(nameFirstPattern);
-        if (!match?.groups) continue;
-        const count = parseFloat(match.groups.count);
-        const isHour = replenish.open || Boolean(match.groups.hour);
+      for (const match of content.matchAll(itemPattern)) {
+        const isCountFirst = match[1] != null;
+        const count = parseFloat(isCountFirst ? match[3] : match[11]);
+        const hour = isCountFirst ? match[4] : match[12];
+        const rawName = isCountFirst ? match[5] : match[8];
+        if (!rawName || !Number.isFinite(count)) continue;
+        const isHour = replenish.open || Boolean(hour);
         items.push({
-          match: line,
-          name: match.groups.name,
-          enhancementLevel: parseInt(match.groups.level || 0, 10),
+          match: isCountFirst ? match[1] : match[7],
+          name: rawName,
+          enhancementLevel: parseInt((isCountFirst ? match[6] : match[9]) || 0, 10),
           count,
-          isLimit: !isHour && match.groups.limit === '+',
+          isLimit: !isHour && (isCountFirst ? match[2] : match[10]) === '+',
           isHour,
           quantity: isHour ? Math.ceil(replenish.hour * count) : count
         });
@@ -4299,6 +4584,7 @@
             itemId: hrid,
             name: DataHub.resolveItemName(hrid),
             iconRef: hrid,
+            enhancementLevel: item.enhancementLevel || 0,
             quantity,
             source: 'mst_clipboard'
           });
@@ -4320,7 +4606,7 @@
     }
 
     getMarketMateRoot() {
-      // 市场伴侣已整合进 MWITools，购物车面板宿主由 MWITools 创建。
+      // 购物车面板宿主由 MWITools 创建。
       return document.getElementById('mwitools-procurement-host')?.shadowRoot || null;
     }
 
@@ -4642,7 +4928,7 @@
       const {TemplateRenderer, utils} = this.ctx;
       const titleElement = popup?.querySelector?.('.swal2-title');
       if (!titleElement || !icon) return;
-      const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.f194f31e.svg';
       const host = document.createElement('span');
       host.className = 'mst-dialog-title-icon';
       TemplateRenderer.render(
@@ -5011,7 +5297,7 @@
 
     getDialogHtml(feature) {
       const {i18n, utils} = feature.ctx;
-      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
       return `
   <div class="mst-upgrade-calculator mst-ability-upgrade-calculator">
     <div class="mst-ability-toolbar">
@@ -6191,13 +6477,18 @@
   };
 
   // build-score-v26（MWITools v26 起的“着装评分”算法，与 legacy.js 战力打造分并行可选）
-  // 对应参考：references/legacy-scripts/MWITools/MWITools_v26.4.12.js（src/features/build-score.js + calculateEnhancementPlan）
+  // 对应参考：references/legacy-scripts/MWITools/MWITools_v26.4.28.js（src/features/build-score.js + calculateEnhancementPlan）
   const buildScoreV26EnhancementMethods = {
-    // v26 ENHANCEMENT_PROFILE：强化模拟按顶配预设（140 级、房屋 8 级、星辰强化工具 +14、三件套 +10、幸运披风 +5、超强化茶 8 级）。
+    v26MaxAcquisitionDepth: 12,
+    v26ShopCurrencyHrids: Object.freeze([
+      '/items/chimerical_token', '/items/sinister_token', '/items/enchanted_token', '/items/pirate_token', '/items/task_token',
+      '/items/labyrinth_token', '/items/constellation_token'
+    ]),
+    // v26 ENHANCEMENT_PROFILE：强化模拟按 MWITools v26.4.28 顶配预设（148 级、房屋 8 级、星辰强化工具 +18、三件套 +10、幸运披风 +5、超强化茶 8 级）。
     v26EnhancementProfile: Object.freeze({
-      playerLevel: 140,
+      playerLevel: 148,
       houseLevel: 8,
-      tool: {hrid: '/items/celestial_enhancer', enhancementLevel: 14},
+      tool: {hrid: '/items/celestial_enhancer', enhancementLevel: 18},
       top: {hrid: '/items/enhancers_top', enhancementLevel: 10},
       bottoms: {hrid: '/items/enhancers_bottoms', enhancementLevel: 10},
       gloves: {hrid: '/items/enchanted_gloves', enhancementLevel: 10},
@@ -6216,6 +6507,17 @@
       14.5, 16.7, 19.2, 22, 25.1,
       28.5, 32.2, 36.2, 40.5, 45.1,
       50
+    ]),
+    v26EnhancementBonuses: Object.freeze([
+      0, 0.02, 0.042, 0.066, 0.092,
+      0.12, 0.15, 0.182, 0.216, 0.255,
+      0.29, 0.33, 0.372, 0.416, 0.462,
+      0.51, 0.56, 0.612, 0.666, 0.722,
+      0.78
+    ]),
+    v26ActionTypeBuffSourceKeys: Object.freeze([
+      'mooPassActionTypeBuffsMap', 'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap',
+      'consumableActionTypeBuffsMap', 'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap'
     ]),
     // v26 保护物品允许候选：基础物品、官方保护物品、保护之镜中取最便宜。
     _v26ProtectionCandidates(itemHrid, clientData) {
@@ -6564,6 +6866,121 @@
       ].flatMap((map) => Object.values(map || {}));
     },
 
+    // 与 MWITools getShopCurrencyValue 一致：地下城代币按可兑换物品收益折算。
+    // 当前代币商店的奖励与附加成本都有公平价值或官方出售价，缺价时按 0 处理。
+    _v26ShopCurrencyValue(currencyItemHrid, clientData, context = {cache: new Map(), visited: new Set()}) {
+      let bestValue = 0;
+      for (const detail of this._v26ShopDetails(clientData)) {
+        const costs = this._v26NormalizeCostRecords(detail);
+        const targetCost = costs.find((cost) => (cost?.itemHrid ?? cost?.hrid) === currencyItemHrid);
+        const targetCount = Number(targetCost?.count);
+        if (!(targetCount > 0)) continue;
+        let rewardValue = 0;
+        for (const reward of this._v26NormalizeRewardRecords(detail)) {
+          const itemHrid = reward?.itemHrid ?? reward?.hrid;
+          if (!itemHrid) continue;
+          const count = Number(reward.count ?? 1);
+          if (!(count > 0)) continue;
+          const unitValue = this._v26AssetValue(itemHrid, Number(reward.enhancementLevel ?? 0) || 0, clientData, context);
+          rewardValue += count * unitValue;
+        }
+        let otherCostValue = 0;
+        for (const cost of costs) {
+          const itemHrid = cost?.itemHrid ?? cost?.hrid;
+          if (!itemHrid || itemHrid === currencyItemHrid) continue;
+          const count = Number(cost?.count);
+          if (!(count > 0)) continue;
+          const unitValue = this._v26AssetValue(itemHrid, 0, clientData, context);
+          otherCostValue += count * unitValue;
+        }
+        bestValue = Math.max(bestValue, Math.max(0, rewardValue - otherCostValue) / targetCount);
+      }
+      return bestValue;
+    },
+
+    // 与 MWITools getDropRecords / getOpenableValue 一致：开启类物品按掉落期望值减钥匙成本。
+    _v26DropRecords(itemHrid, clientData) {
+      const entry = clientData.openableLootDropMap?.[itemHrid];
+      return Array.isArray(entry) ? entry : (entry?.drops ?? entry?.dropTable ?? entry?.items ?? []);
+    },
+
+    _v26DungeonEntryKeyItemHrid(itemHrid, clientData) {
+      const match = /^\/items\/(.+?)(?:_refinement)?_chest$/.exec(String(itemHrid ?? ''));
+      if (!match) return null;
+      const entryKeyItemHrid = `/items/${match[1]}_entry_key`;
+      return clientData.itemDetailMap?.[entryKeyItemHrid] ? entryKeyItemHrid : null;
+    },
+
+    _v26OpenableValue(itemHrid, clientData, context) {
+      const drops = this._v26DropRecords(itemHrid, clientData);
+      if (!Array.isArray(drops) || !drops.length) return 0;
+      let total = 0;
+      for (const drop of drops) {
+        const dropItemHrid = drop?.itemHrid ?? drop?.hrid;
+        if (!dropItemHrid) continue;
+        const rawDropRate = Array.isArray(drop.dropRate) ? drop.dropRate[0] : drop.dropRate;
+        const dropRate = Number.isFinite(Number(rawDropRate)) ? Math.max(0, Number(rawDropRate)) : 1;
+        const minimum = Number(drop.minCount ?? drop.count ?? 1);
+        const maximum = Number(drop.maxCount ?? drop.count ?? minimum);
+        if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) continue;
+        const expectedCount = dropRate * (minimum + maximum) * 0.5;
+        const value = this._v26AssetValue(dropItemHrid, Number(drop.enhancementLevel ?? 0) || 0, clientData, context);
+        total += expectedCount * value;
+      }
+      const keyItemHrid = clientData.itemDetailMap?.[itemHrid]?.openKeyItemHrid;
+      let keyCost = 0;
+      if (keyItemHrid) {
+        const keyCraftingCost = this._v26CraftedAcquisitionValue(keyItemHrid, 0, clientData, context);
+        if (!(keyCraftingCost > 0)) return 0;
+        keyCost += keyCraftingCost;
+      }
+      const entryKeyItemHrid = this._v26DungeonEntryKeyItemHrid(itemHrid, clientData);
+      if (entryKeyItemHrid) {
+        const entryKeyCost = this._v26AssetValue(entryKeyItemHrid, 0, clientData, context);
+        if (!(entryKeyCost > 0)) return 0;
+        keyCost += entryKeyCost;
+      }
+      return Math.max(0, total - keyCost);
+    },
+
+    // 与 MWITools getAssetValueInternal 的非强化分支一致：直接公平价值优先，
+    // 缺价时再尝试代币、信用、商店、精炼、开启期望和官方出售价。
+    _v26AssetValue(itemHrid, enhancementLevel = 0, clientData, context = {cache: new Map(), visited: new Set()}) {
+      if (!itemHrid) return 0;
+      if (itemHrid === '/items/coin') return 1;
+      const level = Number(enhancementLevel) || 0;
+      const cacheKey = `asset:${this._v26AssetItemKey(itemHrid, level)}`;
+      const cached = context.cache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      if (context.visited.has(cacheKey)) return 0;
+      const directFairValue = this._assetFairValue(itemHrid, level);
+      if (directFairValue > 0) return directFairValue;
+      if (clientData.itemDetailMap?.[itemHrid]?.scrollDetail?.personalBuffTypeHrid) return 0;
+      context.visited.add(cacheKey);
+      let value = 0;
+      if (itemHrid === '/items/cowbell') {
+        value = this._v26AssetValue('/items/bag_of_10_cowbells', 0, clientData, context) / 10;
+      } else if (this._v26GuildCreditHrids(clientData).has(itemHrid)) {
+        value = this._v26GuildCreditValue(itemHrid, clientData);
+      } else if (itemHrid === '/items/guild_token') {
+        value = this._v26GuildTokenValue(clientData, context);
+      } else if (this.v26ShopCurrencyHrids.includes(itemHrid)) {
+        value = this._v26ShopCurrencyValue(itemHrid, clientData, context);
+      } else {
+        value = Math.max(
+          this._v26ShopAcquisitionValue(itemHrid, level, clientData, context),
+          this._v26RefinedAcquisitionValue(itemHrid, level, clientData, context),
+          this._v26OpenableValue(itemHrid, clientData, context)
+        );
+      }
+      context.visited.delete(cacheKey);
+      if (!(value > 0)) value = directFairValue;
+      if (!(value > 0)) value = Number(clientData.itemDetailMap?.[itemHrid]?.sellPrice) || 0;
+      const normalizedValue = Number.isFinite(value) && value > 0 ? value : 0;
+      context.cache.set(cacheKey, normalizedValue);
+      return normalizedValue;
+    },
+
     // 与 MWITools getActionOutputIndexes 一致：动作产出按 物品#等级 与 升级目标 两种索引。
     _v26ActionOutputIndexes(clientData) {
       const source = clientData.actionDetailMap;
@@ -6765,7 +7182,7 @@
       for (const detail of Object.values(clientData.itemDetailMap || {})) {
         const itemHrid = detail?.hrid ?? detail?.itemHrid;
         if (!itemHrid || itemHrid === '/items/guild_token') continue;
-        const materialValue = this._fairValue(itemHrid, 0);
+        const materialValue = this._assetFairValue(itemHrid, 0);
         if (!(materialValue > 0)) continue;
         for (const conversion of detail?.guildCreditConversions ?? []) {
           if (conversion?.creditItemHrid !== creditItemHrid) continue;
@@ -6779,7 +7196,7 @@
     },
 
     // 与 MWITools getGuildTokenValue 一致：公会代币价值按可兑换信用价值的最大值折算。
-    _v26GuildTokenValue(clientData, context) {
+    _v26GuildTokenValue(clientData, context = {cache: new Map(), visited: new Set()}) {
       const detail = clientData.itemDetailMap?.['/items/guild_token'];
       let bestValue = 0;
       for (const conversion of detail?.guildCreditConversions ?? []) {
@@ -6787,11 +7204,288 @@
         const tokenCount = Number(conversion?.guildTokenCount ?? conversion?.itemCount);
         const creditCount = Number(conversion?.creditCount);
         if (!creditItemHrid || !(tokenCount > 0) || !(creditCount > 0)) continue;
-        const creditValue = this._v26AcquisitionCostValue(creditItemHrid, 0, clientData, context);
+        const creditValue = this._v26AssetValue(creditItemHrid, 0, clientData, context);
         if (!(creditValue > 0)) continue;
         bestValue = Math.max(bestValue, (creditValue * creditCount) / tokenCount);
       }
       return bestValue;
+    },
+
+    // 与 MWITools getActionBuffs / getAuthoritativeActionBuffs 一致：把当前生效的行动增益
+    // 按来源合并；正在执行对应任务时额外带入任务装备增益。
+    _v26ActionBuffs(actionDetail, rawCharacterData) {
+      const actionType = actionDetail?.type;
+      if (!actionType) return [];
+      const buffs = this.v26ActionTypeBuffSourceKeys.flatMap((key) => {
+        const source = rawCharacterData?.[key]?.[actionType];
+        return Array.isArray(source) ? source : [];
+      });
+      const isActiveTask =
+        Boolean(actionDetail?.hrid) &&
+        (rawCharacterData?.characterQuests || []).some((quest) => {
+          if (quest?.actionHrid !== actionDetail.hrid) return false;
+          return (
+            quest.category === '/quest_category/random_task' &&
+            quest.type === '/quest_type/action' &&
+            quest.status === '/quest_status/in_progress'
+          );
+        });
+      if (isActiveTask && Array.isArray(rawCharacterData?.equipmentTaskActionBuffs)) {
+        buffs.push(...rawCharacterData.equipmentTaskActionBuffs);
+      }
+      return buffs;
+    },
+
+    _v26SumActionBuffs(buffs, typeHrid, {includeRatio = true} = {}) {
+      return (buffs || [])
+        .filter((buff) => buff?.typeHrid === typeHrid)
+        .reduce(
+          (sum, buff) => sum + (Number(buff.flatBoost) || 0) + (includeRatio ? Number(buff.ratioBoost) || 0 : 0),
+          0
+        );
+    },
+
+    // 与 MWITools getTotalEffiPercentage / getActionSpeedPercent 的旧数据兜底一致：
+    // 尚未收到行动增益快照时，用技能等级差、房屋、茶、装备与工具分别计算效率和速度。
+    _v26LegacyActionTiming(detail, rawCharacterData, clientData) {
+      const actionType = detail?.type || '';
+      const actionTypeName = actionType.replace('/action_types/', '');
+      const itemDetailMap = clientData.itemDetailMap || {};
+      const items = rawCharacterData.characterItems || [];
+      const speedStatMap = {
+        '/action_types/brewing': 'brewingSpeed',
+        '/action_types/cheesesmithing': 'cheesesmithingSpeed',
+        '/action_types/cooking': 'cookingSpeed',
+        '/action_types/crafting': 'craftingSpeed',
+        '/action_types/foraging': 'foragingSpeed',
+        '/action_types/milking': 'milkingSpeed',
+        '/action_types/tailoring': 'tailoringSpeed',
+        '/action_types/woodcutting': 'woodcuttingSpeed',
+        '/action_types/alchemy': 'alchemySpeed'
+      };
+      const houseMap = {
+        '/action_types/brewing': '/house_rooms/brewery',
+        '/action_types/cheesesmithing': '/house_rooms/forge',
+        '/action_types/cooking': '/house_rooms/kitchen',
+        '/action_types/crafting': '/house_rooms/workshop',
+        '/action_types/foraging': '/house_rooms/garden',
+        '/action_types/milking': '/house_rooms/dairy_barn',
+        '/action_types/tailoring': '/house_rooms/sewing_parlor',
+        '/action_types/woodcutting': '/house_rooms/log_shed',
+        '/action_types/alchemy': '/house_rooms/laboratory'
+      };
+      let speedBuff = 0;
+      const speedStat = speedStatMap[actionType];
+      for (const item of items) {
+        if (!String(item?.itemLocationHrid || '').includes('_tool') || !speedStat) continue;
+        const speed = Number(itemDetailMap[item.itemHrid]?.equipmentDetail?.noncombatStats?.[speedStat]) || 0;
+        const enhancementBonus = 1 + (this.v26EnhancementBonuses[Number(item.enhancementLevel) || 0] ?? 0);
+        speedBuff += speed * enhancementBonus;
+      }
+      const speedPercent = Number((speedBuff * 100).toFixed(1));
+      const requiredLevel = Number(detail?.levelRequirement?.level || 0);
+      const currentLevel = Number(
+        (rawCharacterData.characterSkills || []).find((skill) => skill?.skillHrid === detail?.levelRequirement?.skillHrid)
+          ?.level ?? requiredLevel
+      );
+      let efficiencyPercent = Math.max(0, currentLevel - requiredLevel);
+      const houseRoomHrid = houseMap[actionType];
+      const houseRoom = rawCharacterData.characterHouseRoomMap?.[houseRoomHrid];
+      const houseLevel = Number(typeof houseRoom === 'object' ? houseRoom?.level : houseRoom) || 0;
+      if (houseRoomHrid && houseLevel > 0) efficiencyPercent += houseLevel * 1.5;
+      for (const drink of rawCharacterData.actionTypeDrinkSlotsMap?.[actionType] || []) {
+        if (!drink?.itemHrid) continue;
+        for (const buff of itemDetailMap[drink.itemHrid]?.consumableDetail?.buffs || []) {
+          const flatBoost = Number(buff?.flatBoost) || 0;
+          if (buff?.typeHrid === '/buff_types/efficiency') efficiencyPercent += flatBoost * 100;
+          else if (buff?.typeHrid === '/buff_types/action_level') efficiencyPercent -= flatBoost;
+          else if (buff?.typeHrid === `/buff_types/${actionTypeName}_level`) efficiencyPercent += flatBoost;
+        }
+      }
+      let equipmentEfficiency = 0;
+      const actionEfficiencyStat = `${actionTypeName}Efficiency`;
+      for (const item of items) {
+        if (item?.itemLocationHrid === '/item_locations/inventory') continue;
+        const equipmentDetail = itemDetailMap[item?.itemHrid]?.equipmentDetail;
+        const level = Number(item?.enhancementLevel) || 0;
+        const accessory = /earrings|ring|neck/.test(String(item?.itemLocationHrid || ''));
+        const bonus = accessory
+          ? 1 + (this.v26EnhancementBonuses[level] ?? 0) * 5
+          : 1 + (this.v26EnhancementBonuses[level] ?? 0);
+        for (const stat of [
+          actionEfficiencyStat, 'skillingEfficiency'
+        ]) {
+          const value = Number(equipmentDetail?.noncombatStats?.[stat]) || 0;
+          if (value > 0) equipmentEfficiency += value * bonus;
+        }
+      }
+      efficiencyPercent += Number((equipmentEfficiency * 100).toFixed(1));
+      return {speedPercent, efficiencyPercent};
+    },
+
+    // 与 MWITools getDrinkConcentrationMultiplier 一致：按当前穿戴的暴饮之囊及强化等级放大茶效果。
+    _v26DrinkConcentrationMultiplier(rawCharacterData, clientData) {
+      const pouch = (rawCharacterData?.characterItems || [])
+        .filter(
+          (item) =>
+            item?.itemLocationHrid !== '/item_locations/inventory' &&
+            item?.itemHrid === '/items/guzzling_pouch' &&
+            Number(item.count ?? 1) > 0
+        )
+        .sort((left, right) => Number(right.enhancementLevel || 0) - Number(left.enhancementLevel || 0))[0];
+      if (!pouch) return 1;
+      const equipment = clientData.itemDetailMap?.['/items/guzzling_pouch']?.equipmentDetail;
+      const base = Number(equipment?.noncombatStats?.drinkConcentration ?? 0.1);
+      const enhancementPercent = Number(equipment?.noncombatEnhancementBonuses?.drinkConcentration ?? base);
+      const level = Math.max(0, Math.floor(Number(pouch.enhancementLevel) || 0));
+      return Math.max(1, 1 + base + enhancementPercent * (this.v26EnhancementBonuses[level] ?? 0));
+    },
+
+    // 与 MWITools getDirectInputs 一致：配方输入合并升级底子（upgradeItemHrid 计入输入并 +1）。
+    _v26DirectInputs(detail) {
+      const inputs = (detail?.inputItems || []).map((item) => ({
+        itemHrid: item.itemHrid,
+        enhancementLevel: Number(item.enhancementLevel ?? 0) || 0,
+        count: Number(item.count) || 0,
+        isUpgradeItem: false,
+        upgradeItemCount: 0
+      }));
+      if (detail?.upgradeItemHrid) {
+        const matchingIndex = inputs.findIndex((input) => input.itemHrid === detail.upgradeItemHrid);
+        if (matchingIndex >= 0) {
+          inputs[matchingIndex] = {
+            ...inputs[matchingIndex],
+            count: inputs[matchingIndex].count + 1,
+            isUpgradeItem: true,
+            upgradeItemCount: 1
+          };
+        } else {
+          inputs.push({
+            itemHrid: detail.upgradeItemHrid,
+            enhancementLevel: 0,
+            count: 1,
+            isUpgradeItem: true,
+            upgradeItemCount: 1
+          });
+        }
+      }
+      return inputs;
+    },
+
+    // MWITools projectAction 的生产投影子集：精炼与 charm 成本只依赖每行动实际投入、产出数量和茶消耗。
+    // 按当前角色效率、速度与茶槽计算；客户端或角色数据缺失时返回 null，由调用方回退原始配方。
+    _v26ProjectProductionAction(actionHrid, clientData) {
+      const rawCharacterData = this.ctx?.DataHub?.characterData?.raw;
+      const detail = clientData?.actionDetailMap?.[actionHrid];
+      if (
+        !rawCharacterData ||
+        !detail ||
+        !Array.isArray(rawCharacterData.characterSkills) ||
+        !rawCharacterData.actionTypeDrinkSlotsMap
+      ) {
+        return null;
+      }
+      const drinks = (rawCharacterData.actionTypeDrinkSlotsMap?.[detail.type] || [])
+        .filter((drink) => drink?.itemHrid)
+        .map((drink) => drink.itemHrid);
+      if (drinks.some((itemHrid) => !clientData.itemDetailMap?.[itemHrid])) return null;
+      const concentrationMultiplier = this._v26DrinkConcentrationMultiplier(rawCharacterData, clientData);
+      let baseArtisan = 0;
+      let baseQuantity = 0;
+      for (const drink of drinks) {
+        for (const buff of clientData.itemDetailMap[drink]?.consumableDetail?.buffs || []) {
+          const flatBoost = Number(buff?.flatBoost) || 0;
+          if (buff?.typeHrid === '/buff_types/artisan') baseArtisan += flatBoost;
+          else if (buff?.typeHrid === '/buff_types/gathering' || buff?.typeHrid === '/buff_types/gourmet') {
+            baseQuantity += flatBoost;
+          }
+        }
+      }
+      const buffs = this._v26ActionBuffs(detail, rawCharacterData);
+      const hasAuthoritativeBuffSources = this.v26ActionTypeBuffSourceKeys.some(
+        (key) => rawCharacterData[key] && typeof rawCharacterData[key] === 'object'
+      );
+      const consumableBuffs = rawCharacterData?.consumableActionTypeBuffsMap?.[detail.type];
+      const hasConsumableBuffs = Array.isArray(consumableBuffs);
+      const effectiveTeaBuff = (typeHrids, baseValue) => {
+        const fromAuthoritative = typeHrids.reduce((sum, typeHrid) => sum + this._v26SumActionBuffs(buffs, typeHrid), 0);
+        return fromAuthoritative + (hasConsumableBuffs ? 0 : baseValue * concentrationMultiplier);
+      };
+      const lessResource = Math.min(
+        1,
+        Math.max(
+          0,
+          effectiveTeaBuff(
+            [
+              '/buff_types/artisan'
+            ],
+            baseArtisan
+          )
+        )
+      );
+      const directEfficiency = this._v26SumActionBuffs(buffs, '/buff_types/efficiency') * 100;
+      const actionTypeName = String(detail.type || '').replace('/action_types/', '');
+      const skillHrid = `/skills/${actionTypeName}`;
+      const baseSkillLevel = Number(
+        (rawCharacterData.characterSkills || []).find((skill) => skill?.skillHrid === skillHrid)?.level
+      );
+      let levelEfficiency = 0;
+      if (Number.isFinite(baseSkillLevel) && detail.levelRequirement) {
+        const levelBuffs = buffs.filter((buff) => buff?.typeHrid === `/buff_types/${actionTypeName}_level`);
+        const levelRatioBoost = levelBuffs.reduce((sum, buff) => sum + (Number(buff.ratioBoost) || 0), 0);
+        const levelFlatBoost = levelBuffs.reduce((sum, buff) => sum + (Number(buff.flatBoost) || 0), 0);
+        const boostedSkillLevel = (1 + levelRatioBoost) * baseSkillLevel + levelFlatBoost;
+        const actionLevelBoost = this._v26SumActionBuffs(buffs, '/buff_types/action_level', {
+          includeRatio: false
+        });
+        const requiredLevel = Number(detail.levelRequirement.level || 0) + actionLevelBoost;
+        levelEfficiency = Math.max(0, boostedSkillLevel - requiredLevel);
+      }
+      let efficiencyPercent = directEfficiency + levelEfficiency;
+      let speedPercent = this._v26SumActionBuffs(buffs, '/buff_types/action_speed') * 100;
+      if (!hasAuthoritativeBuffSources) {
+        const legacy = this._v26LegacyActionTiming(detail, rawCharacterData, clientData);
+        efficiencyPercent = legacy.efficiencyPercent;
+        speedPercent = legacy.speedPercent;
+      }
+      const baseSeconds = Number(detail.baseTimeCost) / 1e9;
+      let secondsPerAction = null;
+      if (Number.isFinite(baseSeconds) && baseSeconds > 0) {
+        const cycleSeconds = Math.max(3, baseSeconds / (1 + speedPercent / 100));
+        secondsPerAction = cycleSeconds / (1 + efficiencyPercent / 100);
+      }
+      const inputs = this._v26DirectInputs(detail).map((input) => {
+        const count = Math.max(0, Number(input.count) || 0);
+        const effectiveCount = input.isUpgradeItem
+          ? 1 + Math.max(0, count - 1) * (1 - lessResource)
+          : count * (1 - lessResource);
+        return {...input, effectiveCount};
+      });
+      const quantityMultiplier =
+        1 +
+        Math.max(
+          0,
+          effectiveTeaBuff(
+            [
+              '/buff_types/gathering', '/buff_types/gourmet'
+            ],
+            baseQuantity
+          )
+        );
+      const outputs = (detail.outputItems || [])
+        .filter((output) => output?.itemHrid)
+        .map((output) => ({
+          itemHrid: output.itemHrid,
+          count: Number(output.count) || 0,
+          effectiveCount: (Number(output.count) || 0) * quantityMultiplier
+        }));
+      const teaCountPerAction = secondsPerAction ? (secondsPerAction / 300) * concentrationMultiplier : 0;
+      return {
+        status: secondsPerAction ? 'complete' : 'incomplete',
+        inputs,
+        outputs,
+        teaInputs: teaCountPerAction > 0 ? drinks.map((itemHrid) => ({itemHrid, count: teaCountPerAction})) : []
+      };
     },
 
     // 与 MWITools charmRecipe 一致：第一个产出该 charm 的动作即其配方。
@@ -6817,24 +7511,47 @@
       return inputs;
     },
 
-    // 与 MWITools resolveCharmLeafPrice 一致：charm 底子叶子价 = 市场公平价值或商店金币价。
-    _v26CharmLeafPrice(itemHrid, clientData) {
-      return this._fairValue(itemHrid, 0) || this._v26NonTradableCoinShopPrice(itemHrid, clientData);
+    _v26RefinementCostComponents(recipe, clientData) {
+      const rawInputs = (recipe?.inputItems || []).map((input) => ({
+        itemHrid: input.itemHrid,
+        count: Number(input.count) || 0
+      }));
+      const projection = this._v26ProjectProductionAction(recipe?.actionHrid, clientData);
+      if (!projection) return rawInputs;
+      return [
+        ...projection.inputs
+          .filter((input) => !input.isUpgradeItem && input?.itemHrid && input.effectiveCount > 0)
+          .map((input) => ({itemHrid: input.itemHrid, count: input.effectiveCount})), ...projection.teaInputs
+      ];
     },
 
-    // 与 MWITools charmBaseCost 一致：charm 底子成本按配方递归累加（charm 输入递归、其余按叶子价），
-    // 除以单次产出数量；茶消耗投影依赖玩家实时状态，此处按配方原样（与精炼成本同一降级口径）。
+    // 与 MWITools resolveCharmLeafPrice 一致：charm 底子叶子价 = 市场公平价值或商店金币价。
+    _v26CharmLeafPrice(itemHrid, clientData) {
+      return this._assetFairValue(itemHrid, 0) || this._v26NonTradableCoinShopPrice(itemHrid, clientData);
+    },
+
+    // 与 MWITools charmBaseCost 一致：charm 底子成本按当前生产投影递归累加（charm 输入递归、
+    // 其余按叶子价），并计入当前茶槽的茶消耗；除以投影后的单次产出数量。
     _v26CharmBaseCost(itemHrid, clientData, visited = new Set()) {
       if (!itemHrid || visited.has(itemHrid)) return 0;
       const recipe = this._v26CharmRecipe(itemHrid, clientData);
       if (!recipe) return this._v26CharmLeafPrice(itemHrid, clientData);
-      const outputCount = (recipe.outputItems || [])
+      const projection = this._v26ProjectProductionAction(recipe.hrid, clientData);
+      const projectedOutputCount = (projection?.outputs || [])
         .filter((output) => output.itemHrid === itemHrid)
-        .reduce((sum, output) => sum + (Number(output.count) > 0 ? Number(output.count) : 0), 0);
+        .reduce((sum, output) => sum + (Number(output.effectiveCount ?? output.count) || 0), 0);
+      const outputCount =
+        projectedOutputCount ||
+        (recipe.outputItems || [])
+          .filter((output) => output.itemHrid === itemHrid)
+          .reduce((sum, output) => sum + (Number(output.count) > 0 ? Number(output.count) : 0), 0);
       if (!(outputCount > 0)) return 0;
       const nextVisited = new Set(visited).add(itemHrid);
       let totalCost = 0;
-      for (const input of this._v26CharmInputs(recipe)) {
+      const inputs = projection
+        ? projection.inputs.map((input) => ({itemHrid: input.itemHrid, count: input.effectiveCount}))
+        : this._v26CharmInputs(recipe);
+      for (const input of inputs) {
         if (!input.itemHrid || !(input.count > 0)) continue;
         const unitPrice = input.itemHrid.endsWith('_charm')
           ? this._v26CharmBaseCost(input.itemHrid, clientData, nextVisited)
@@ -6842,21 +7559,27 @@
         if (!(unitPrice > 0)) return 0;
         totalCost += input.count * unitPrice;
       }
+      for (const tea of projection?.teaInputs || []) {
+        const unitPrice = this._v26CharmLeafPrice(tea.itemHrid, clientData);
+        if (!(unitPrice > 0)) return 0;
+        totalCost += tea.count * unitPrice;
+      }
       return totalCost > 0 ? totalCost / outputCount : 0;
     },
 
     // 与 MWITools acquisitionCostValue / getAssetValueInternal（forceAcquisitionValue）一致：
-    // 获取成本取市场公平价值、商店购买、制作、精炼四者最小，递归计价并带循环检测与结果缓存；
+    // 获取成本取市场公平价值、商店购买/代币兑换、制作、精炼最小，递归计价并带循环检测与结果缓存；
     // 公会代币与信用走官方兑换折算分支；全链无价时退回公平价值、再退回官方出售价。
     _v26AcquisitionCostValue(itemHrid, enhancementLevel, clientData, context) {
       if (itemHrid === '/items/coin') return 1;
+      if (context.visited.size >= this.v26MaxAcquisitionDepth) return 0;
       const level = Number(enhancementLevel) || 0;
       const key = this._v26AssetItemKey(itemHrid, level);
       const cached = context.cache.get(key);
       if (cached !== undefined) return cached;
       if (context.visited.has(key)) return 0;
       context.visited.add(key);
-      const directFairValue = this._fairValue(itemHrid, level);
+      const directFairValue = this._assetFairValue(itemHrid, level);
       let value = 0;
       if (itemHrid === '/items/cowbell') {
         value = this._v26AcquisitionCostValue('/items/bag_of_10_cowbells', 0, clientData, context) / 10;
@@ -6864,6 +7587,8 @@
         value = this._v26GuildCreditValue(itemHrid, clientData);
       } else if (itemHrid === '/items/guild_token') {
         value = this._v26GuildTokenValue(clientData, context);
+      } else if (this.v26ShopCurrencyHrids.includes(itemHrid)) {
+        value = this._v26ShopCurrencyValue(itemHrid, clientData, context);
       } else {
         const candidates = [
           directFairValue, this._v26ShopAcquisitionValue(itemHrid, level, clientData, context), this._v26CraftedAcquisitionValue(itemHrid, level, clientData, context), this._v26RefinedAcquisitionValue(itemHrid, level, clientData, context)
@@ -6878,8 +7603,8 @@
       return normalizedValue;
     },
 
-    // 与 v26 getEnhancedEquipmentCost 对齐的强化计划；projectAction 依赖降级：
-    // 精炼与 charm 配方按配方原样计价（不含茶消耗投影），其余环节与 MWITools 同构。
+    // 与 v26 getEnhancedEquipmentCost 对齐的强化计划；精炼与 charm 底子按当前生产投影计价，
+    // 包含当前工匠茶减料与茶槽消耗，其余环节与 MWITools 同构。
     _calculateV26EnhancementPlan(
       itemHrid,
       targetLevel,
@@ -6902,18 +7627,18 @@
       let hasMissingRequiredPrice = !basePrice;
       for (const cost of item.enhancementCosts) {
         const unitPrice =
-          this._fairValue(cost.itemHrid, 0) || this._v26NonTradableCoinShopPrice(cost.itemHrid, clientData);
+          this._assetFairValue(cost.itemHrid, 0) || this._v26NonTradableCoinShopPrice(cost.itemHrid, clientData);
         if (!unitPrice) hasMissingRequiredPrice = true;
         materialCostPerAction += unitPrice * Number(cost.count || 0);
       }
       let refinementCost = 0;
-      for (const cost of refiningRecipe.inputItems ?? []) {
+      for (const cost of this._v26RefinementCostComponents(refiningRecipe, clientData)) {
         const unitPrice = this._v26AcquisitionCostValue(cost.itemHrid, 0, clientData, context);
         if (!unitPrice) hasMissingRequiredPrice = true;
         refinementCost += unitPrice * Number(cost.count || 0);
       }
-      const ultraTeaPrice = this._fairValue('/items/ultra_enhancing_tea', 0);
-      const blessedTeaPrice = this._fairValue('/items/blessed_tea', 0);
+      const ultraTeaPrice = this._assetFairValue('/items/ultra_enhancing_tea', 0);
+      const blessedTeaPrice = this._assetFairValue('/items/blessed_tea', 0);
       if (!ultraTeaPrice || !blessedTeaPrice) hasMissingRequiredPrice = true;
       if (hasMissingRequiredPrice) return null;
       let protectionChoice = null;
@@ -6923,14 +7648,14 @@
         }
       };
       if (forcedProtectionItemHrid) {
-        considerProtection(forcedProtectionItemHrid, this._fairValue(forcedProtectionItemHrid, 0));
+        considerProtection(forcedProtectionItemHrid, this._assetFairValue(forcedProtectionItemHrid, 0));
       } else {
         for (const candidate of this._v26ProtectionCandidates(baseItemHrid, clientData)) {
-          considerProtection(candidate, this._fairValue(candidate, 0));
+          considerProtection(candidate, this._assetFairValue(candidate, 0));
         }
       }
       const protectionPrice = protectionChoice?.value ?? 0;
-      const philosopherMirrorPrice = this._fairValue('/items/philosophers_mirror', 0);
+      const philosopherMirrorPrice = this._assetFairValue('/items/philosophers_mirror', 0);
       const ultraTeaCostPerAction =
         (stats.secondsPerAction / this.v26EnhancementProfile.teaDurationSeconds) * ultraTeaPrice;
       const blessedTeaCostPerNormalAction =
@@ -6985,6 +7710,41 @@
 
   // build-score-new-calculators（新版算法：MWITools 口径）
   const buildScoreNewCalculators = {
+    // MWITools ensureAssetValuationMarketSnapshot：资产估值首次使用时冻结行情。
+    // 房屋与技能仍使用实时 _fairValue，只有装备、代币和强化材料使用此快照。
+    _ensureAssetValuationMarketSnapshot() {
+      if (!this.assetValuationMarketSnapshot) {
+        this.assetValuationMarketSnapshot = {
+          marketData: this.marketService?.marketData || {},
+          marketItemValues: Object.fromEntries(
+            Object.entries(this.marketService?.marketItemValues || {}).map(
+              ([
+                itemHrid, levels
+              ]) => [
+                itemHrid, {...(levels || {})}
+              ]
+            )
+          )
+        };
+      }
+      return this.assetValuationMarketSnapshot;
+    },
+
+    _assetFairValue(itemHrid, enhancementLevel = 0) {
+      if (itemHrid === '/items/coin') return 1;
+      const snapshot = this._ensureAssetValuationMarketSnapshot();
+      const itemValues = snapshot.marketItemValues?.[itemHrid];
+      const serverValue = Number(itemValues?.[enhancementLevel] ?? itemValues?.[String(enhancementLevel)] ?? 0);
+      if (Number.isFinite(serverValue) && serverValue > 0) return serverValue;
+      const row =
+        snapshot.marketData?.[itemHrid]?.[enhancementLevel] ??
+        snapshot.marketData?.[itemHrid]?.[String(enhancementLevel)];
+      const ask = Number(row?.a) > 0 ? Number(row.a) : 0;
+      const bid = Number(row?.b) > 0 ? Number(row.b) : 0;
+      if (ask > 0 && bid > 0) return (ask + bid) / 2;
+      return ask || bid || 0;
+    },
+
     // 公平价值与 MWITools 一致：官方市场价值（marketItemValues）优先，其次左右报价平均，最后单侧报价。
     _fairValue(itemHrid, enhancementLevel = 0) {
       if (itemHrid === '/items/coin') return 1;
@@ -7012,29 +7772,41 @@
     },
 
     // 单件装备估值：强化装备按 v26 强化计划成本，与公平价值偏差不超过 20% 时仍用公平价值；
-    // 背部装备与 v26.4.14 getEnhancedEquipmentCost 一致：强制保护之镜但允许贤者之镜方案。
+    // 背部装备与 v26.4.28 getEnhancedEquipmentCost 一致：强制保护之镜但允许贤者之镜方案。
     _getItemValue(item, clientData, context = {cache: new Map(), visited: new Set()}) {
       const enhancementLevel = Number(item.enhancementLevel || 0);
-      const fairValue = this._fairValue(item.itemHrid, enhancementLevel);
-      if (enhancementLevel <= 0 || !clientData.itemDetailMap?.[item.itemHrid]?.equipmentDetail) {
-        return fairValue;
-      }
+      const fairValue = this._assetFairValue(item.itemHrid, enhancementLevel);
       const backEquipment = this._isBackEquipment(item.itemHrid, item.itemLocationHrid, clientData);
-      const plan = this._calculateV26EnhancementPlan(
-        item.itemHrid,
-        enhancementLevel,
-        clientData,
-        {
-          forcedProtectionItemHrid: backEquipment ? '/items/mirror_of_protection' : null,
-          allowPhilosopherMirror: true
-        },
-        context
+      if (enhancementLevel > 0 && clientData.itemDetailMap?.[item.itemHrid]?.equipmentDetail) {
+        const plan = this._calculateV26EnhancementPlan(
+          item.itemHrid,
+          enhancementLevel,
+          clientData,
+          {
+            forcedProtectionItemHrid: backEquipment ? '/items/mirror_of_protection' : null,
+            allowPhilosopherMirror: true
+          },
+          context
+        );
+        const enhancementCost = plan?.status === 'complete' && plan.totalCost > 0 ? plan.totalCost : 0;
+        if (enhancementCost > 0) {
+          const deviation =
+            fairValue > 0 ? Math.abs(fairValue - enhancementCost) / enhancementCost : Number.POSITIVE_INFINITY;
+          return fairValue > 0 && deviation <= 0.2 ? fairValue : enhancementCost;
+        }
+        // 与 MWITools getAssetValueInternal 一致：强化计划不可用时，有直接公平价值就直接采用。
+        if (fairValue > 0) return fairValue;
+      }
+      if (backEquipment && item.itemHrid.endsWith('_refined')) {
+        return this._v26AcquisitionCostValue(item.itemHrid, enhancementLevel, clientData, context);
+      }
+      if (fairValue > 0) return fairValue;
+      const fallbackValue = Math.max(
+        backEquipment ? 0 : this._v26ShopAcquisitionValue(item.itemHrid, enhancementLevel, clientData, context),
+        this._v26RefinedAcquisitionValue(item.itemHrid, enhancementLevel, clientData, context),
+        this._v26OpenableValue(item.itemHrid, clientData, context)
       );
-      const enhancementCost = plan?.status === 'complete' && plan.totalCost > 0 ? plan.totalCost : 0;
-      if (enhancementCost <= 0) return fairValue;
-      const deviation =
-        fairValue > 0 ? Math.abs(fairValue - enhancementCost) / enhancementCost : Number.POSITIVE_INFINITY;
-      return fairValue > 0 && deviation <= 0.2 ? fairValue : enhancementCost;
+      return fallbackValue > 0 ? fallbackValue : Number(clientData.itemDetailMap?.[item.itemHrid]?.sellPrice) || 0;
     },
 
     // 装备分按战斗装备、生活工具、生活装备三类分别汇总，口径与 MWITools 一致。
@@ -7068,7 +7840,7 @@
         items[`${item.itemHrid}::${Number(item.enhancementLevel || 0)}::${item.itemLocationHrid}`] = value / 1_000_000;
       }
       const abilities = {};
-      (cardData.abilities || []).forEach((ability) => {
+      this._getScoreAbilities(cardData).forEach((ability) => {
         if (!ability.abilityHrid) return;
         const cost = this._calculateV26AbilityCost(ability, clientData);
         if (!(cost > 0)) return;
@@ -7167,19 +7939,18 @@
       return Number.isSafeInteger(level) && level > 0 ? level : 0;
     },
 
-    // 单个公会神龛增益的分值（着装评分口径）：生效等级内逐级代币与信用成本。
+    // 单个公会神龛增益的分值（着装评分口径）：按角色已解锁增益等级逐级累加代币与信用成本。
     // valid 为 false 表示数据不可估值（与聚合口径一致，该组整体不计入）。
-    _calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context) {
-      const currentLevel = shrineLevel > 0 ? Math.min(buffLevel, shrineLevel) : buffLevel;
+    _calculateV26GuildShrineBuffValue(detail, buffLevel, clientData) {
       let value = 0;
       const levelCosts = detail.levelCosts;
       if (!levelCosts) return {value, valid: false};
-      for (let level = 1; level <= currentLevel; level++) {
+      for (let level = 1; level <= buffLevel; level++) {
         const cost = levelCosts[level] ?? levelCosts[String(level)];
         if (!cost) return {value, valid: false};
         const guildTokenCount = Number(cost.guildTokenCost);
         if (guildTokenCount) {
-          const tokenValue = this._v26GuildTokenValue(clientData, context);
+          const tokenValue = this._v26GuildTokenValue(clientData);
           if (!(tokenValue > 0)) return {value, valid: false};
           value += guildTokenCount * tokenValue;
         }
@@ -7194,28 +7965,27 @@
       return {value, valid: true};
     },
 
-    // 公会神龛逐项明细：每个已激活公会增益一行（生效等级取 min(个人增益, 公会神龛等级)），
+    // 公会神龛逐项明细：每个已激活公会增益一行，按角色已解锁增益等级展示，
     // 供评分明细浮层展示。
-    _calculateV26ShrineDetails(cardData, clientData, context = {cache: new Map(), visited: new Set()}) {
+    _calculateV26ShrineDetails(cardData, clientData, _context = {cache: new Map(), visited: new Set()}) {
+      if (cardData.shrineAvailable === false) return {battle: [], skilling: []};
       const levels = cardData.characterGuildBuffMap;
       const details = Object.values(clientData.guildBuffDetailMap || {});
       if (!levels || typeof levels !== 'object' || !details.length) return {battle: [], skilling: []};
-      const buildingLevels = cardData.guildBuildingLevelMap || {};
       const out = {battle: [], skilling: []};
       for (const detail of details) {
         const guildBuffHrid = detail?.guildBuffHrid ?? detail?.hrid;
         if (!guildBuffHrid) continue;
         const buffLevel = this._v26GuildBuffLevel(guildBuffHrid, levels);
         if (!buffLevel) continue;
-        const shrineLevel = Number(buildingLevels?.[detail?.shrineHrid]) || 0;
         if (typeof detail?.isCombat !== 'boolean') continue;
-        const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context);
+        const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, clientData);
         if (!result.valid || !(result.value > 0)) continue;
         out[detail.isCombat ? 'battle' : 'skilling'].push({
           hrid: guildBuffHrid,
           // 官方 UI 用 guildShrineNames.<神龛hrid> 显示名称（游戏无独立公会增益名称键）。
           shrineHrid: detail.shrineHrid,
-          level: shrineLevel > 0 ? Math.min(buffLevel, shrineLevel) : buffLevel,
+          level: buffLevel,
           value: result.value / 1_000_000
         });
       }
@@ -7224,15 +7994,14 @@
 
     // 公会神龛分数（MWITools v26.4.14 起计入着装评分）：按公会 Buff 等级累加每级
     // 代币与信用成本，战斗/生活按 Buff 类型分组；任一组数据不可估值时该组为 null 不计入。
-    // 生效等级按游戏规则（renderGuildBuffModal 的 Math.min(o, r)）取角色已升级等级与
-    // 公会神龛等级（guildBuildingLevelMap 中对应神龛建筑）的较小值；资料场景无公会建筑
-    // 数据时直接用角色等级。代币与信用按 MWITools getGuildShrineValues 的完整折算链估值。
-    _v26GuildShrineScores(cardData, clientData, context = {cache: new Map(), visited: new Set()}) {
+    // MWITools v26.4.28 的 getGuildShrineValues 直接使用角色已解锁增益等级，
+    // 不按 guildBuildingLevelMap 的神龛建筑等级截断。代币与信用按其完整折算链估值。
+    _v26GuildShrineScores(cardData, clientData, _context = {cache: new Map(), visited: new Set()}) {
+      if (cardData.shrineAvailable === false) return {battle: null, skilling: null};
       const levels = cardData.characterGuildBuffMap;
       if (!levels || typeof levels !== 'object') return {battle: null, skilling: null};
       const details = Object.values(clientData.guildBuffDetailMap || {});
       if (!details.length) return {battle: null, skilling: null};
-      const buildingLevels = cardData.guildBuildingLevelMap || {};
       const values = {battle: 0, skilling: 0};
       const valid = {battle: true, skilling: true};
       for (const detail of details) {
@@ -7243,8 +8012,7 @@
         if (typeof detail?.isCombat !== 'boolean') return {battle: null, skilling: null};
         const group = detail.isCombat ? 'battle' : 'skilling';
         if (!valid[group]) continue;
-        const shrineLevel = Number(buildingLevels?.[detail?.shrineHrid]) || 0;
-        const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context);
+        const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, clientData);
         if (!result.valid) {
           valid[group] = false;
           continue;
@@ -7264,7 +8032,15 @@
       this.ctx = ctx;
       this.marketService = marketService;
       this.marketPromise = null;
+      this.assetValuationMarketSnapshot = null;
       this.scoreCache = new WeakMap();
+      this.scoreCacheVersion = 0;
+      this.scoreInputFields = new Set([
+        '*', 'character', 'characterSkills', 'characterAbilities', 'characterItems',
+        'characterHouseRoomMap', 'combatUnit', 'characterGuildBuffMap', 'guild', 'mooPassActionTypeBuffsMap',
+        'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap', 'consumableActionTypeBuffsMap',
+        'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap', 'equipmentTaskActionBuffs', 'characterQuests', 'actionTypeDrinkSlotsMap'
+      ]);
       // 仅缓存与装备 HRID、市场价格无关的强化期望值，供相同强化参数的装备共用。
       this.enhancementExpectationCache = new Map();
       // v26 强化流表缓存：同一目标等级与成功加成只构建一次，供多件装备共用。
@@ -7313,10 +8089,18 @@
       if (!cardData || typeof cardData !== 'object') return Promise.reject(new Error(i18n.t('invalidCharacterCardData')));
       const mode = Boolean(useNewBuildScore);
       const cached = this.scoreCache.get(cardData);
-      if (cached && cached.mode === mode) return cached.promise;
+      if (cached && cached.mode === mode && cached.version === this.scoreCacheVersion) return cached.promise;
       const promise = this._calculate(cardData, mode);
-      this.scoreCache.set(cardData, {mode, promise});
+      this.scoreCache.set(cardData, {mode, promise, version: this.scoreCacheVersion});
       return promise;
+    }
+
+    invalidateScoreCache() {
+      this.scoreCacheVersion += 1;
+    }
+
+    isScoreInputField(field) {
+      return this.scoreInputFields.has(field);
     }
 
     async _calculate(cardData, useNewBuildScore) {
@@ -7379,18 +8163,26 @@
 
     // 与 MWITools createScoreResult 一致：返回战斗/生活两套分数。
     // 战斗分 = 战斗房屋 + 技能 + 战斗装备 + 战斗神龛；生活分 = 生活房屋 + 工具 + 生活装备 + 生活神龛。
+    // 评分技能只认当前已装备技能：适配器给出的显式 equippedAbilities（含空数组）优先；
+    // 缺该字段的旧数据才从 abilities 里按 slotNumber 兜底。
+    _getScoreAbilities(cardData) {
+      const allAbilities = Array.isArray(cardData?.abilities) ? cardData.abilities : [];
+      if (Array.isArray(cardData?.equippedAbilities)) return cardData.equippedAbilities;
+      const slotted = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
+      return slotted.length ? slotted : allAbilities;
+    }
+
     _calculateNew(cardData, clientData, equipmentHidden) {
       // 获取成本链上下文：单次评分内共享结果缓存并做循环检测，与 MWITools 的 context 语义一致。
       const valuationContext = {cache: new Map(), visited: new Set()};
       const houseScores = this._calculateHouseScores(cardData, clientData);
-      // 公会神龛分（MWITools v26.4.14 起计入）：战斗/生活各自有效时累加，不可估值组不计入。
+      // 公会神龛分（MWITools v26.4.14 起计入）：按个人增益等级累加，不可估值组不计入。
       const shrineScores = this._v26GuildShrineScores(cardData, clientData, valuationContext);
-      const allAbilities = cardData.abilities || [];
-      const equippedAbilities = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
+      // MWITools 自身名片读取 combatUnit.combatAbilities，资料名片读取 equippedAbilities；
+      // 两者都只包含当前已装备技能。适配器提供显式字段后不得再回退到全部已学技能。
+      const scoreAbilities = this._getScoreAbilities(cardData);
       // 装备隐藏时与 v26 一致：技能分与装备分都归零，房屋与神龛仍计入。
-      const abilityScore = equipmentHidden
-        ? 0
-        : this._calculateNewAbilityScore(equippedAbilities.length ? equippedAbilities : allAbilities, clientData);
+      const abilityScore = equipmentHidden ? 0 : this._calculateNewAbilityScore(scoreAbilities, clientData);
       const gearScores = equipmentHidden
         ? {combatEquipment: 0, skillingTools: 0, skillingEquipment: 0}
         : this._calculateGearScores(cardData, clientData, valuationContext);
@@ -7466,6 +8258,37 @@
   // 版本说明只写用户可感知的变化，按模块合并（同一模块的改动合并为一条），更新版本时先改 docs/changelog.md，再同步这里并补英文。
   const CHANGELOG_VERSIONS = [
     {
+      version: '2.23.0',
+      date: '2026-12-26',
+      notes: [
+        {
+          zh: '角色名片：同步游戏新版本，装备面板显示腰带槽位；修复战斗、生活着装评分及装备分与 MWITools 不一致的问题，未装备技能不再按全部已学技能计分，资料没有公会时不再误算神龛，装备估值同步最新强化预设、当前生产茶槽、星座神殿商店代币与官方实时行情；更换装备、行动增益或任务后，评分会立即按最新的行动增益与任务加成更新。',
+          en: 'Character Card: updated for the new game version and added the belt slot to the equipment panel; fixed combat, skilling, and equipment scores differing from MWITools — unequipped abilities are no longer scored, profiles without a guild no longer count shrines, and equipment valuation now follows the latest enhancement preset, current production tea slots, Constellation Temple shop tokens, and live official market data; scores now refresh with the latest action and task buffs after changing equipment, buffs, or quests.'
+        }, {
+          zh: '市场行情：游戏内市场指导价更新后自动拉取最新数据，房屋与技能评分不再停留在旧价格；连续打开多个行情计算器时会复用刚取得的数据，避免短时间重复向游戏站点拉取行情。',
+          en: 'Market: in-game guide prices are fetched again after updates, so house and ability scores no longer keep old prices; opening several market-based calculators in quick succession reuses recently fetched data to avoid repeated requests to the game site.'
+        }, {
+          zh: '战斗升级计算器：悬浮时如果下个大等级正好是下一级，就把大等级再往下推一档；大等级封顶 200 级。',
+          en: 'Combat Upgrade Calculator: when the next big level equals the next level, move the big level one tier further; big levels are capped at level 200.'
+        }, {
+          zh: '地下城收益计算器：支持新增的第五个官方地下城「星座神殿」，批量模拟、默认列表和帮助说明同步展示全部五个地下城；通关奖励掉落与宝箱独立计算，纯净符文 T0 不掉落、T1/T2 按概率掉落，并按新版难度系数更新精炼宝箱；牛铃袋完全缺价时使用最新官方行情快照的参考价。',
+          en: 'Dungeon Profit Calculator: supports the fifth official dungeon, Constellation Temple, and shows all five dungeons in the batch simulator, default list, and help text; clear rewards such as Purity Rune are calculated independently from chests, with no drops at T0 and probability-based drops at T1/T2, while Refined Chests use the new difficulty scaling and Cowbell Bags use the latest official market snapshot value when all quotes are unavailable.'
+        }, {
+          zh: '装备提升计算器：按新版游戏的盾击伤害与护甲/抗性加成规则计算，并同步九职业 DPS 基准；新版条件触发属性不再按普通属性差展示，腰带符石槽位按数量展示，强化物品价格计算器支持新增装备。',
+          en: 'Equipment Comparison Calculator: follows the new game rules for Shield Bash damage and its armor/resistance boost, refreshes the nine-class DPS baselines, and no longer lists new conditional trigger stats as ordinary linear stat differences; belt talisman slots now display as a count, and the Enhancement Cost Calculator now covers newly added equipment.'
+        },
+        {
+          zh: '利润网同步：复制利润网数据时包含新版 Explorers 生活装备，并按新版成就条件计算成就增益。',
+          en: "Profit-site Sync: copied profit-site data now includes the new Explorer's skilling equipment and evaluates achievement buffs using the new achievement requirements."
+        }, {
+          zh: 'MWITools 购物车剪贴板导入：修复物品名与数量分行时无法导入的问题；带强化等级的物品会按对应等级加入购物车。',
+          en: 'MWITools cart clipboard import: fixed imports failing when an item name and quantity are on separate lines, and enhanced items now keep their enhancement level in the cart.'
+        }, {
+          zh: '图标：各处图标兜底路径同步新版游戏的资源文件名。',
+          en: 'Icons: fallback icon paths now match the asset file names of the new game version.'
+        }
+      ]
+    }, {
       version: '2.22.0',
       date: '2026-10-16',
       notes: [
@@ -7544,7 +8367,8 @@
           en: 'Fixed: jumping from the ability upgrade calculator to a market item could leave the order book stuck on "Loading".'
         }
       ]
-    }, {
+    },
+    {
       version: '2.19.0',
       date: '2026-10-11',
       notes: [
@@ -7562,8 +8386,7 @@
           en: 'The Dungeon Profit Calculator now switches between a single map and batch mode with tabs at the top, opening on the first tab, Batch Simulation; parameters of both modes are still saved automatically.'
         }
       ]
-    },
-    {
+    }, {
       version: '2.18.0',
       date: '2026-10-01',
       notes: [
@@ -7636,7 +8459,8 @@
           en: 'Dungeon Profit adds an "Exclude cowbell value" option (off by default): when checked, cowbells and bags of cowbells are excluded from profit and their value in the results and drop table shows as 0.'
         }
       ]
-    }, {
+    },
+    {
       version: '2.16.0',
       date: '2026-09-08',
       notes: [
@@ -7654,8 +8478,7 @@
           en: 'Every Toolkit dialog now shows the same icon as its menu entry, making dialogs and menu entries easy to match.'
         }
       ]
-    },
-    {
+    }, {
       version: '2.15.0',
       date: '2026-08-28',
       notes: [
@@ -7706,7 +8529,8 @@
           en: 'Dungeon Profit improvements: the dungeon dropdown now shows D1-D4 numbers to match the in-game dungeon map, and the results area has a new "Drops" tab listing items, drop rates, expected quantities, and best-ask/best-bid prices per standard and refined chest, with details on hover; prices are calculated from market quotes before tax.'
         }
       ]
-    }, {
+    },
+    {
       version: '2.11.1',
       date: '2026-08-18',
       notes: [
@@ -7718,8 +8542,7 @@
           en: 'When several copies of this script are installed (e.g. the release and a local dev build), the Add to Cart button now appears consistently without the copies interfering with each other.'
         }
       ]
-    },
-    {
+    }, {
       version: '2.11.0',
       date: '2026-08-18',
       notes: [
@@ -7780,7 +8603,8 @@
           en: 'Fixed cowbell value sometimes being calculated as 0: when a bag of cowbells has no market price it falls back to the official guide price and then to the market snapshot trade price (about 1.075M coins per bag), with cowbells at one tenth, so it no longer shows 0.'
         }
       ]
-    }, {
+    },
+    {
       version: '2.9.1',
       date: '2026-08-11',
       notes: [
@@ -7789,8 +8613,7 @@
           en: 'Character profile caching optimized: only the fields needed by the card are cached, greatly reducing cache size, and the oldest profiles are cleaned up when the limit is exceeded or browser storage is low.'
         }
       ]
-    },
-    {
+    }, {
       version: '2.9.0',
       date: '2026-08-05',
       notes: [
@@ -7829,7 +8652,8 @@
           en: 'Improved dialog positioning on small screens and mobile browsers so the ability picker and Toolkit menu stay within the visible area.'
         }
       ]
-    }, {
+    },
+    {
       version: '2.7.20',
       date: '2026-08-02',
       notes: [
@@ -7857,8 +8681,7 @@
           en: 'Overall experience: the interface language follows the game in real time, and dialogs, mobile display, official Chinese terms, and market price directions are unified; best sell/buy prices display as 左一/右一 in Chinese, following game conventions.'
         }
       ]
-    },
-    {
+    }, {
       version: '1.2.7',
       date: '2026-05-07',
       legacy: true,
@@ -7905,7 +8728,8 @@
           en: 'Fixed Milkonomy sync failing when no loadout had ever been configured.'
         }
       ]
-    }, {
+    },
+    {
       version: '1.0.1',
       date: '2026-04-15',
       legacy: true,
@@ -7915,8 +8739,7 @@
           en: 'Fixed the Chinese mirror site being unusable.'
         }
       ]
-    },
-    {
+    }, {
       version: '1.0.0',
       date: '2026-04-15',
       legacy: true,
@@ -8087,6 +8910,15 @@
         level: ability.level || 0,
         slotNumber: ability.slotNumber || 0
       }));
+      // MWITools 自身名片评分读取 combatUnit.combatAbilities，该数组只包含当前已装备技能；
+      // characterAbilities 仍保留给技能选择面板，不能混作评分输入。
+      const equippedAbilities = (parsedData.combatUnit?.combatAbilities || []).map((ability) => ({
+        abilityHrid: ability.abilityHrid,
+        level: ability.level || 0,
+        slotNumber: ability.slotNumber || 0
+      }));
+      const characterGuildBuffMap = parsedData.characterGuildBuffMap || {};
+      const guildId = parsedData.guild?.id ?? parsedData.guildId;
       return {
         player: {
           name: parsedData.character?.name || parsedData.characterName || parsedData.name || i18n.t('characterFallback'),
@@ -8100,11 +8932,15 @@
           ...getCharacterCardCombatLevels(characterSkills, this)
         },
         abilities,
+        equippedAbilities,
         characterSkills,
         houseRooms: parsedData.characterHouseRoomMap || {},
         characterHouseRoomMap: parsedData.characterHouseRoomMap || {},
-        characterGuildBuffMap: parsedData.characterGuildBuffMap || {},
-        // 公会建筑等级（含神龛等级），用于着装评分按游戏规则取增益生效等级较小值。
+        characterGuildBuffMap,
+        guildId,
+        // MWITools 自身评分仅在公会数据已加载，或存在个人公会增益等级时计算神龛。
+        shrineAvailable: Boolean(guildId || Object.keys(characterGuildBuffMap).length),
+        // 公会建筑等级（含神龛等级），供战斗模拟等按官方生效等级计算。
         guildBuildingLevelMap: parsedData.guildBuildingLevelMap || {},
         dataTimestamp: DataHub.characterData.updatedAt || Date.now()
       };
@@ -8133,11 +8969,13 @@
           skillHrid: skill.skillHrid,
           level: skill.level
         }));
-        const abilities = (profile?.equippedAbilities || []).map((ability) => ({
+        const equippedAbilities = (profile?.equippedAbilities || []).map((ability) => ({
           abilityHrid: ability?.abilityHrid || '',
           level: ability?.level || 1,
           slotNumber: ability?.slotNumber || 0
         }));
+        const guildBuffLevelMap = profile?.guildBuffLevelMap;
+        const guildId = profile?.guildId;
         const houseMapRaw = profile?.characterHouseRoomMap || {};
         const houseRooms = {};
         try {
@@ -8166,12 +9004,16 @@
             combatLevel: profile?.combatLevel,
             ...getCharacterCardCombatLevels(characterSkills, this)
           },
-          abilities,
+          abilities: equippedAbilities,
+          equippedAbilities,
           characterSkills,
           houseRooms,
           characterHouseRoomMap: houseMapRaw,
-          characterGuildBuffMap: profile?.guildBuffLevelMap || profile?.characterGuildBuffMap || {},
-          hideWearableItems: Boolean(profile?.hideWearableItems),
+          characterGuildBuffMap: guildBuffLevelMap || profile?.characterGuildBuffMap || {},
+          guildId,
+          // 与 MWITools getBuildScoreByProfile 一致：资料名片必须有 guildId 才计算神龛。
+          shrineAvailable: Boolean(guildId && guildBuffLevelMap && typeof guildBuffLevelMap === 'object'),
+          hideWearableItems: profile?.hideWearableItems === true,
           dataTimestamp: Number(profileStoredObj.timestamp || 0)
         };
       } catch (e) {
@@ -8186,7 +9028,7 @@
       const battleUnit = DataHub.getBattleUnit(characterID);
       if (!sharableCharacter && !battleUnit) return null;
       const details = battleUnit?.combatDetails;
-      const abilities = Array.isArray(battleUnit?.combatAbilities) ? battleUnit.combatAbilities : [];
+      const equippedAbilities = Array.isArray(battleUnit?.combatAbilities) ? battleUnit.combatAbilities : [];
       return {
         player: {
           name: sharableCharacter?.name || battleUnit?.character?.name || battleUnit?.name || i18n.t('characterFallback'),
@@ -8196,10 +9038,12 @@
           gameMode: sharableCharacter?.gameMode || '',
           combatLevel: details?.combatLevel
         },
-        abilities,
+        abilities: equippedAbilities,
+        equippedAbilities,
         characterSkills: [],
         houseRooms: {},
         characterHouseRoomMap: {},
+        shrineAvailable: false,
         identityAvailable: Boolean(sharableCharacter),
         limitedProfile: true,
         dataAvailability: {
@@ -8244,8 +9088,10 @@
         }
       }
       const abilities = profileData.abilities?.length ? profileData.abilities : memoryData.abilities;
+      // 资料名片的评分输入必须保持资料里的 equippedAbilities；内存数据只用于补齐显示字段。
+      const equippedAbilities = profileData.equippedAbilities || [];
       if (!profileData.abilities?.length && memoryData.abilities?.length) usedMemoryData = true;
-      const merged = {...profileData, player, abilities};
+      const merged = {...profileData, player, abilities, equippedAbilities};
       if (usedMemoryData && !merged.dataTimestamp) merged.dataTimestamp = Number(memoryData.dataTimestamp || 0);
       return merged;
     }
@@ -8325,7 +9171,10 @@
       data.player.equipment = equipment;
       data.player.characterItems = equipment;
       // 战斗配装使用配装中的技能；生活配装没有技能配置，保留角色当前已配置技能。
-      if (loadout.actionTypeHrid === '/action_types/combat') data.abilities = abilities;
+      if (loadout.actionTypeHrid === '/action_types/combat') {
+        data.abilities = abilities;
+        data.equippedAbilities = abilities;
+      }
       data.dataTimestamp = DataHub.characterData.updatedAt || Date.now();
       return data;
     }
@@ -8352,12 +9201,13 @@
     return CardDataAdapter;
   }
 
-  // 评分明细装备行固定顺序：主手、副手、头部、身体、腿部、手部、脚部、袋子、背部、
+  // 评分明细装备行固定顺序：主手、副手、头部、身体、腿部、手部、脚部、腰带、袋子、背部、
   // 项链、戒指、耳环、护符；双手武器随主手槽位，官方未列出的饰品槽排护符之后，未知位置排最后。
   const SCORE_DETAIL_SLOT_ORDER = [
     '/item_locations/main_hand', '/item_locations/two_hand', '/item_locations/off_hand', '/item_locations/head', '/item_locations/body',
-    '/item_locations/legs', '/item_locations/hands', '/item_locations/feet', '/item_locations/pouch', '/item_locations/back',
-    '/item_locations/neck', '/item_locations/ring', '/item_locations/earrings', '/item_locations/charm', '/item_locations/trinket'
+    '/item_locations/legs', '/item_locations/hands', '/item_locations/feet', '/item_locations/belt', '/item_locations/pouch',
+    '/item_locations/back', '/item_locations/neck', '/item_locations/ring', '/item_locations/earrings', '/item_locations/charm',
+    '/item_locations/trinket'
   ];
 
   // 生活工具槽位顺序：按官方技能顺序（skillDetailMap 的 sortIndex）排列，即
@@ -8817,16 +9667,26 @@
         if (classification.isTool) toolItems.push(row);
         else if (classification.isSkilling) skillingItems.push(row);
       });
-      // 技能行：与聚合口径一致（有已装备技能时只列已装备），按槽位顺序排列。
+      // 技能行：与聚合口径一致，按槽位顺序排列。着装评分使用新的 _getScoreAbilities
+      // （显式 equippedAbilities 为空时不回退到已学技能）；旧版战力分沿用原回退口径。
+      const useNewAbilitySource = useNewBuildScore && typeof buildScoreService._getScoreAbilities === 'function';
+      const abilitySource = useNewAbilitySource
+        ? buildScoreService._getScoreAbilities(cardData)
+        : cardData.abilities || [];
       const allAbilities = [
-        ...(cardData.abilities || [])
+        ...abilitySource
       ].sort(
         (left, right) =>
           (Number(left.slotNumber) || 0) - (Number(right.slotNumber) || 0) ||
           String(left.abilityHrid).localeCompare(String(right.abilityHrid))
       );
       const equippedAbilities = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
-      const abilityRows = (equippedAbilities.length ? equippedAbilities : allAbilities).flatMap((ability) => {
+      const shownAbilities = useNewAbilitySource
+        ? allAbilities
+        : equippedAbilities.length
+          ? equippedAbilities
+          : allAbilities;
+      const abilityRows = shownAbilities.flatMap((ability) => {
         const value = itemScores.abilities[`${ability.abilityHrid}::${Number(ability.level || 0)}`];
         return value == null ? [] : [
               {name: abilityLabel(ability.abilityHrid, ability.level), value}
@@ -9071,6 +9931,7 @@
         '/item_locations/legs': {row: 3, col: 2},
         '/item_locations/pouch': {row: 3, col: 3},
         '/item_locations/feet': {row: 4, col: 2},
+        '/item_locations/belt': {row: 4, col: 3},
         '/item_locations/neck': {row: 1, col: 5},
         '/item_locations/earrings': {row: 2, col: 5},
         '/item_locations/ring': {row: 3, col: 5},
@@ -12327,6 +13188,7 @@
 
   class CharacterCardLifecycle {
     constructor(deps) {
+      this.ctx = deps.ctx;
       this.state = deps.state;
       this.installStyles = deps.installStyles;
       this.entryController = deps.entryController;
@@ -12336,11 +13198,13 @@
       this.getCharacterCardContentSignature = deps.getCharacterCardContentSignature;
       this.updateCharacterCardDataTime = deps.updateCharacterCardDataTime;
       this.getStandaloneCharacterCard = deps.getStandaloneCharacterCard;
+      this.refreshBuildScoreOnly = deps.refreshBuildScoreOnly;
       this.DataHub = deps.ctx.DataHub;
       this.utils = deps.ctx.utils;
       this.cardFields = new Set([
         '*', 'character', 'characterSkills', 'characterAbilities', 'characterItems',
-        'characterHouseRoomMap', 'combatUnit', 'partyInfo', 'battleUnits'
+        'characterHouseRoomMap', 'characterGuildBuffMap', 'guild', 'combatUnit', 'partyInfo',
+        'battleUnits'
       ]);
     }
 
@@ -12359,7 +13223,15 @@
     }
 
     handleCharacterUpdated(event) {
-      if (!(event.detail?.fields || []).some((field) => this.cardFields.has(field))) return;
+      const fields = event.detail?.fields || [];
+      const cardChanged = fields.some((field) => this.cardFields.has(field));
+      const scoreChanged = fields.some((field) => this.ctx.buildScoreService?.isScoreInputField?.(field));
+      if (!cardChanged && !scoreChanged) return;
+      if (scoreChanged) this.ctx.buildScoreService?.invalidateScoreCache?.();
+      if (!cardChanged) {
+        this.refreshOpenBuildScores();
+        return;
+      }
       this.scheduleTeamCardRefresh();
       const activeCard = this.state.activeCard;
       const previousSignature = activeCard ? this.getCharacterCardContentSignature(activeCard.data) : '';
@@ -12382,6 +13254,17 @@
       }
     }
 
+    refreshOpenBuildScores() {
+      if (!this.refreshBuildScoreOnly || typeof document === 'undefined') return;
+      const modal = document.querySelector('.mst-character-card-modal');
+      if (modal) this.refreshBuildScoreOnly(modal);
+    }
+
+    handleMarketValuesUpdated() {
+      this.ctx.buildScoreService?.invalidateScoreCache?.();
+      this.refreshOpenBuildScores();
+    }
+
     async init() {
       this.installStyles();
       await this.state.svgTool.loadSpriteSheets();
@@ -12394,8 +13277,10 @@
 
       this.state.profileSharedHandler = this.handleProfileShared.bind(this);
       this.state.characterUpdatedHandler = this.handleCharacterUpdated.bind(this);
+      this.state.marketValuesUpdatedHandler = this.handleMarketValuesUpdated.bind(this);
       window.addEventListener('mst:data:profile-shared', this.state.profileSharedHandler);
       window.addEventListener('mst:data:character-updated', this.state.characterUpdatedHandler);
+      window.addEventListener('mst:market:values-updated', this.state.marketValuesUpdatedHandler);
       this.memberService.refreshStoredTeamCard();
 
       // React 会替换资料与页头节点，入口检查统一交给按帧合并的全局观察器。
@@ -12438,6 +13323,10 @@
       if (this.state.characterUpdatedHandler) {
         window.removeEventListener('mst:data:character-updated', this.state.characterUpdatedHandler);
         this.state.characterUpdatedHandler = null;
+      }
+      if (this.state.marketValuesUpdatedHandler) {
+        window.removeEventListener('mst:market:values-updated', this.state.marketValuesUpdatedHandler);
+        this.state.marketValuesUpdatedHandler = null;
       }
     }
   }
@@ -12565,6 +13454,7 @@
       memberService,
       CardDataAdapter,
       getCharacterCardContentSignature: rendererApi.getCharacterCardContentSignature,
+      refreshBuildScoreOnly: (modal) => layoutController.refreshBuildScoreOnly(modal),
       updateCharacterCardDataTime: rendererApi.updateCharacterCardDataTime,
       getStandaloneCharacterCard: dialogController.getStandaloneCharacterCard.bind(dialogController)
     });
@@ -13188,7 +14078,7 @@
 
   // combat-upgrade-planner
   // 战斗升级里程碑：低于 119 级取下一个 10 的整数倍等级、119 级起取下一个 5 的整数倍等级（用户口径）；
-  // 算出的等级超过 200 时没有下一个大等级。
+  // 算出的等级正好是下一级时再往后推一个档位，最终封顶 200；只有当前已是 200 级时没有下一个大等级。
   const MILESTONE_LOW_LEVEL_LIMIT = 119;
   const MILESTONE_LOW_LEVEL_STEP = 10;
   const MILESTONE_HIGH_LEVEL_STEP = 5;
@@ -13214,12 +14104,14 @@
       return 'flexible';
     }
 
-    // 下一个大等级；超过 200 级返回 null，调用方据此隐藏「Lv 等级」两行。
+    // 下一个大等级；当前已满 200 级时返回 null，调用方据此隐藏「Lv 等级」两行。
     getMilestoneLevel(level) {
       const safeLevel = Math.max(0, Math.floor(Number(level) || 0));
+      if (safeLevel >= MAX_SKILL_LEVEL) return null;
       const step = safeLevel < MILESTONE_LOW_LEVEL_LIMIT ? MILESTONE_LOW_LEVEL_STEP : MILESTONE_HIGH_LEVEL_STEP;
-      const nextLevel = (Math.floor(safeLevel / step) + 1) * step;
-      return nextLevel <= MAX_SKILL_LEVEL ? nextLevel : null;
+      let nextLevel = (Math.floor(safeLevel / step) + 1) * step;
+      if (nextLevel === safeLevel + 1) nextLevel += step;
+      return Math.min(nextLevel, MAX_SKILL_LEVEL);
     }
 
     // 技能状态解析器：没有解析器时读自己（实时角色数据），传入时用外部快照（队友的名片缓存等级）。
@@ -13827,7 +14719,7 @@
 
     mountIcon(feature, button) {
       const {TemplateRenderer, utils} = feature.ctx;
-      const sprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+      const sprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
       TemplateRenderer.render(
         () => TemplateRenderer.html`<svg aria-hidden="true"><use href=${sprite + '#experience'}></use></svg>`,
         button
@@ -14325,7 +15217,7 @@
       const primaryRate = this.getRateValue(feature.popup, 'primary-rate');
       const secondaryRate = this.getRateValue(feature.popup, 'secondary-rate');
       const plan = feature.calculatePlan(primaryRate, secondaryRate);
-      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
       // 常用等级覆盖当前版本主要训练断点，完整输入仍由 number 控件支持。
       const levelOptions = [
         35, 50, 55, 65, 75,
@@ -14967,9 +15859,6 @@
   // 战斗掉落数量固定按 29.5% 处理，5 人基准下每车普通宝箱期望为 5/5 × 1.295 = 1.295。
   const DUNGEON_COMBAT_DROP_QUANTITY = 0.295;
   const DUNGEON_NORMAL_CHEST_EXPECTATION = 5 * (1 + DUNGEON_COMBAT_DROP_QUANTITY);
-  const DUNGEON_REFINEMENT_RATE_BY_TIER = Object.freeze([
-    0, 0.33, 1
-  ]);
 
   // dungeon-profit-calculation-methods
   const dungeonProfitCalculationMethods = {
@@ -14997,7 +15886,10 @@
       if (!dungeonInfo || !(minutes > 0)) return null;
 
       const tier = Math.max(0, Math.min(2, Math.trunc(Number(difficultyTier) || 0)));
-      const refinementRate = DUNGEON_REFINEMENT_RATE_BY_TIER[tier];
+      const rewardDropTable = dungeonInfo.rewardDropTable || [];
+      // 从当前官方奖励表读取精炼宝箱掉落条目并按新版难度系数缩放，避免继续沿用旧版 T1 系数。
+      const refinementReward = rewardDropTable.find((drop) => String(drop.itemHrid || '').endsWith('_refinement_chest'));
+      const refinementRate = refinementReward ? this.getDropRate(refinementReward, tier) : 0;
       const size = Math.max(1, Math.min(5, Math.trunc(Number(partySize) || 5)));
       const clears = (24 * 60) / minutes;
       // 官方公式：每车普通宝箱 = 5 ÷ 队伍人数 × (1 + 战斗掉落数量)。
@@ -15007,19 +15899,42 @@
       const normalQuantity = clears * normalPerRun;
       const refinementQuantity = clears * refinementPerRun;
       const totalChestQuantity = normalQuantity + refinementQuantity;
-      // 地下城结束奖励按上述宝箱期望生成，战斗掉落率等其他 Buff 不参与。
-      const createRewards = (normalChestQuantity, refinementChestQuantity) =>
-        (dungeonInfo.rewardDropTable || []).map((drop) => ({
-          ...drop,
-          isRefinement: String(drop.itemHrid || '').includes('_refinement_chest'),
-          quantity: String(drop.itemHrid || '').includes('_refinement_chest')
-            ? refinementChestQuantity
-            : normalChestQuantity
-        }));
-      const rewards = createRewards(normalQuantity, refinementQuantity);
-      const rewardsPerRun = createRewards(normalPerRun, refinementPerRun);
+      // 官方 rewardDropTable 同时含宝箱和通关概率掉落；后者独立于宝箱数量、队伍人数与开箱钥匙。
+      const chestRewards = rewardDropTable.filter((drop) => String(drop.itemHrid || '').endsWith('_chest'));
+      const directRewardDefinitions = rewardDropTable.filter((drop) => !String(drop.itemHrid || '').endsWith('_chest'));
+      const createChestRewards = (normalChestQuantity, refinementChestQuantity) =>
+        chestRewards.map((drop) => {
+          const isRefinement = String(drop.itemHrid || '').endsWith('_refinement_chest');
+          return {
+            ...drop,
+            isRefinement,
+            quantity: isRefinement ? refinementChestQuantity : normalChestQuantity
+          };
+        });
+      const rewards = createChestRewards(normalQuantity, refinementQuantity);
+      const rewardsPerRun = createChestRewards(normalPerRun, refinementPerRun);
       const expectation = this.calculateExpectedChestDrops(rewards);
       const expectationPerRun = this.calculateExpectedChestDrops(rewardsPerRun);
+      const directRewards = directRewardDefinitions.flatMap((drop) => {
+        const quantityPerRun = this.getExpectedCount(drop, tier);
+        const quantity = clears * quantityPerRun;
+        if (!(quantity > 0)) return [];
+        return [
+          {
+            itemHrid: drop.itemHrid,
+            dropRate: this.getDropRate(drop, tier),
+            minCount: Number(drop.minCount || 0),
+            maxCount: Number(drop.maxCount || 0),
+            quantityPerRun,
+            quantity
+          }
+        ];
+      });
+      const directRewardQuantity = directRewards.reduce((sum, drop) => sum + drop.quantity, 0);
+      const directDrops = new Map();
+      directRewards.forEach((drop) => {
+        directDrops.set(drop.itemHrid, Number(directDrops.get(drop.itemHrid) || 0) + drop.quantity);
+      });
       const ticketHrid = dungeonInfo.keyItemHrid;
       const materialSettings = this.getMaterialSettings(useArtisanTea, useGuzzlingPouch, guzzlingLevel);
       const missingPrices = new Set();
@@ -15039,8 +15954,18 @@
         missingPrices,
         outputOptions
       );
+      const directRewardOutput = this.valueExpectedDrops(
+        directDrops,
+        tokenValues,
+        applyMarketTax,
+        missingPrices,
+        outputOptions
+      );
       const allDrops = new Map(expectation.normalDrops);
       expectation.refinementDrops.forEach((quantity, itemHrid) => {
+        allDrops.set(itemHrid, Number(allDrops.get(itemHrid) || 0) + quantity);
+      });
+      directDrops.forEach((quantity, itemHrid) => {
         allDrops.set(itemHrid, Number(allDrops.get(itemHrid) || 0) + quantity);
       });
       const totalOutput = this.valueExpectedDrops(allDrops, tokenValues, applyMarketTax, missingPrices, outputOptions);
@@ -15060,6 +15985,13 @@
         missingPrices,
         outputOptions
       );
+      const directRewardPretaxOutput = this.valueExpectedDrops(
+        directDrops,
+        pretaxTokenValues,
+        undefined,
+        missingPrices,
+        outputOptions
+      );
       // 宝箱掉落物表格：官方宝箱直接掉落条目，固定按税前报价估值，不递归展开嵌套宝箱。
       const dropTable = this.buildDropTable(
         expectation,
@@ -15068,7 +16000,7 @@
         refinementQuantity,
         pretaxTokenValues,
         missingPrices,
-        outputOptions
+        {...outputOptions, directRewards, dailyRuns: clears}
       );
       const createOpeningKeyQuantities = (dailyKeys, perRunKeys) =>
         [
@@ -15144,9 +16076,15 @@
         const refinementChestUnitProfitOptimistic =
           refinementQuantity > 0 ? refinementChestDailyProfitOptimistic / refinementQuantity : 0;
         const profitConservative =
-          normalChestDailyProfitConservative + refinementChestDailyProfitConservative - dailyConsumablesCostCoins;
+          normalChestDailyProfitConservative +
+          refinementChestDailyProfitConservative +
+          directRewardOutput.bidTotal -
+          dailyConsumablesCostCoins;
         const profitOptimistic =
-          normalChestDailyProfitOptimistic + refinementChestDailyProfitOptimistic - dailyConsumablesCostCoins;
+          normalChestDailyProfitOptimistic +
+          refinementChestDailyProfitOptimistic +
+          directRewardOutput.askTotal -
+          dailyConsumablesCostCoins;
         return {
           ticketPrices,
           openingKeys,
@@ -15187,9 +16125,11 @@
         : selectedCosts.refinementOpeningCostOptimistic;
       const normalRevenue = sellSide === 'ask' ? normalOutput.askTotal : normalOutput.bidTotal;
       const refinementRevenue = sellSide === 'ask' ? refinementOutput.askTotal : refinementOutput.bidTotal;
+      const directRewardRevenue = sellSide === 'ask' ? directRewardOutput.askTotal : directRewardOutput.bidTotal;
       const normalChestDailyProfit = normalRevenue - ticketCost - normalOpeningCost;
       const refinementChestDailyProfit = refinementRevenue - refinementOpeningCost;
-      const profit = normalChestDailyProfit + refinementChestDailyProfit - dailyConsumablesCostCoins;
+      const profit =
+        normalChestDailyProfit + refinementChestDailyProfit + directRewardRevenue - dailyConsumablesCostCoins;
       const customScenario = {
         keySource,
         buySide,
@@ -15219,6 +16159,10 @@
         normalQuantity,
         refinementQuantity,
         totalChestQuantity,
+        directRewards,
+        directRewardQuantity,
+        directRewardRevenueConservative: directRewardOutput.bidTotal,
+        directRewardRevenueOptimistic: directRewardOutput.askTotal,
         openingKeys: openingKeyQuantities,
         openingKeyQuantity,
         openingKeyQuantityPerRun,
@@ -15231,6 +16175,8 @@
         normalChestOutputOptimistic: normalPretaxOutput.askTotal,
         refinementChestOutputConservative: refinementPretaxOutput.bidTotal,
         refinementChestOutputOptimistic: refinementPretaxOutput.askTotal,
+        directRewardOutputConservative: directRewardPretaxOutput.bidTotal,
+        directRewardOutputOptimistic: directRewardPretaxOutput.askTotal,
         totalRevenueConservative,
         totalRevenueOptimistic,
         dropTable,
@@ -15260,7 +16206,7 @@
       const tier = Math.max(0, Math.trunc(Number(difficultyTier) || 0));
       const scaledRate = Array.isArray(drop.dropRate)
         ? Number(drop.dropRate[tier] || 0)
-        : (Number(drop.dropRate || 0) + Number(drop.dropRatePerDifficultyTier || 0) * tier) * (1 + 0.1 * tier);
+        : (Number(drop.dropRate || 0) + Number(drop.dropRatePerDifficultyTier || 0) * tier) * (1 + 0.2 * tier);
       return Math.max(0, Math.min(1, scaledRate));
     },
 
@@ -15600,6 +16546,29 @@
           'normal'
         ), ...buildRows(expectation.refinementEntryTriggers, 'refinement')
       ];
+      // 通关概率掉落直接取自 rewardDropTable，不与宝箱数量相乘；期望数量仍按每日轮次 × 生效掉率 × 数量区间计算。
+      const directRewards = Array.isArray(options.directRewards) ? options.directRewards : [];
+      const directRows = directRewards.flatMap((reward) => {
+        const quantity = Number(reward?.quantity) || 0;
+        if (!(quantity > 0)) return [];
+        const itemHrid = reward.itemHrid;
+        const price = itemPriceMap.get(itemHrid) || {ask: 0, bid: 0};
+        return [
+          {
+            chestType: 'direct',
+            itemHrid,
+            dropRate: Number(reward.dropRate) || 0,
+            minCount: Number(reward.minCount) || 0,
+            maxCount: Number(reward.maxCount) || 0,
+            quantity,
+            ask: price.ask,
+            bid: price.bid,
+            askValue: quantity * price.ask,
+            bidValue: quantity * price.bid
+          }
+        ];
+      });
+      rows.push(...directRows);
       // 合计与小计为该掉落列表的折算价值之和；宝箱行按展开内容估值。
       const quantityTotal = rows.reduce((sum, row) => sum + row.quantity, 0);
       const askTotal = rows.reduce((sum, row) => sum + row.askValue, 0);
@@ -15608,12 +16577,16 @@
         rows.filter((row) => row.chestType === chestType).reduce((sum, row) => sum + row[key], 0);
       return {
         rows,
+        dailyRuns: Number(options.dailyRuns) || 0,
+        directRewardsCount: directRows.length,
         normalQuantity,
         refinementQuantity,
         normalAskSubtotal: subtotalOf('normal', 'askValue'),
         normalBidSubtotal: subtotalOf('normal', 'bidValue'),
         refinementAskSubtotal: subtotalOf('refinement', 'askValue'),
         refinementBidSubtotal: subtotalOf('refinement', 'bidValue'),
+        directAskSubtotal: subtotalOf('direct', 'askValue'),
+        directBidSubtotal: subtotalOf('direct', 'bidValue'),
         quantityTotal,
         askTotal,
         bidTotal
@@ -15684,7 +16657,8 @@
     '/actions/combat/chimerical_den': 'dungeonNameChimericalDen',
     '/actions/combat/sinister_circus': 'dungeonNameSinisterCircus',
     '/actions/combat/enchanted_fortress': 'dungeonNameEnchantedFortress',
-    '/actions/combat/pirate_cove': 'dungeonNamePirateCove'
+    '/actions/combat/pirate_cove': 'dungeonNamePirateCove',
+    '/actions/combat/constellation_temple': 'dungeonNameConstellationTemple'
   });
 
   // 税率显示从公共常量动态生成，市场税调整后提示与帮助文案自动跟随，不手工维护百分比。
@@ -15726,7 +16700,7 @@
       };
       const result = feature.service.calculate(calculationInput);
       // option 模板不能带首尾空白，否则 uhtml 的 Fragment 锚点会被 select 重排并在下次更新时失效。
-      // 按官方地下城顺序（sortIndex）显示 D1-D4 序号前缀，方便对照游戏内地下城地图。
+      // 按官方地下城顺序（sortIndex）显示 D1-Dn 序号前缀，方便对照游戏内地下城地图。
       const dungeonOptions = dungeons.map(
         (action, index) =>
           TemplateRenderer.html`<option value=${action.hrid} .selected=${action.hrid === feature.state.actionHrid}>D${index + 1}. ${feature.getDungeonName(action)}</option>`
@@ -16104,7 +17078,7 @@
     // 地下城图标与游戏战斗面板一致：action 无输入/产出/刷怪信息时使用 actions 精灵图（游戏 getActionIconSrc 同源）。
     getMapIconHref(_feature, actionHrid) {
       const {utils} = DungeonProfitCalculatorFeature.ctx;
-      const sprite = utils?.getSpriteUrl?.('actions') || '/static/media/actions_sprite.e6388cbc.svg';
+      const sprite = utils?.getSpriteUrl?.('actions') || '/static/media/actions_sprite.cfc3a843.svg';
       return `${sprite}#${utils?.substrLastSlash?.(actionHrid) || actionHrid}`;
     },
 
@@ -16206,7 +17180,7 @@
         )
         .join('');
       const customMode = Boolean(feature.state.customMode);
-      const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.f194f31e.svg';
       return `
   <tr data-batch-row-id="${row.id}">
     <td class="mst-sequence-cell mst-dungeon-batch-index" draggable="true" title="${escapeHtmlText(
@@ -16469,7 +17443,7 @@
       };
     },
 
-    // 首次打开（无保存配置）时批量列表默认展示四个官方地图。
+    // 首次打开（无保存配置）时批量列表默认展示全部官方地图。
     seedDefaultRows(feature) {
       feature.batchRows = feature.service.getDungeons().map((dungeon) => this.createBatchRow(feature, dungeon.hrid));
       feature.batchInitialized = true;
@@ -16564,7 +17538,7 @@
       const store = this.readConfigStore();
       delete store[feature.batchEnabled ? 'batch' : 'single'];
       this.writeConfigStore(store);
-      // 恢复默认会重建共享选项（暴饮之囊按角色持有重新检测）；批量列表恢复为四个官方地图。
+      // 恢复默认会重建共享选项（暴饮之囊按角色持有重新检测）；批量列表恢复为全部官方地图。
       feature.resetState();
       feature.autosavePaused = true;
       if (feature.batchEnabled) {
@@ -16577,7 +17551,7 @@
       Notifier.toast(i18n.t('configRestored'), 'success');
     },
 
-    // 打开弹窗时应用已保存配置：先单图字段，再批量快照（选项 + 行），两者都缺失时批量默认四地图。
+    // 打开弹窗时应用已保存配置：先单图字段，再批量快照（选项 + 行），两者都缺失时批量默认全部地图。
     // 页签不参与恢复，打开时一律停在第一个页签。
     loadSavedConfigs(feature) {
       const store = this.readConfigStore();
@@ -16762,6 +17736,23 @@
                 type: 'revenue'
               }
             ]
+          : []), ...(result.directRewardQuantity > 0
+          ? [
+              {
+                key: 'directRewardDailyOutput',
+                quantity: result.directRewardQuantity,
+                values: values(
+                  result.directRewardOutputConservative,
+                  result.directRewardOutputOptimistic,
+                  result.directRewardOutputConservative,
+                  result.directRewardOutputOptimistic,
+                  result.customScenario?.sellSide === 'bid'
+                    ? result.directRewardOutputConservative
+                    : result.directRewardOutputOptimistic
+                ),
+                type: 'revenue'
+              }
+            ]
           : []), {
           key: 'profitPerRun',
           quantity: null,
@@ -16883,9 +17874,9 @@
       const {DataHub} = DungeonProfitCalculatorFeature.ctx;
       const dropTable = result.dropTable;
       const getItemName = (itemHrid) => DataHub.getLocalizedGameName('itemNames', itemHrid) || itemHrid;
-      // 掉落物表按官方宝箱直接掉落列表分节展示，各节标题行右侧同时展示该节价值小计。
-      const renderSection = (label, rows, chestDailyCount, chestLabel, subtotalAsk, subtotalBid) => [
-        TemplateRenderer.html`<tr class="mst-dungeon-row-section mst-dungeon-row-subtotal"><th colspan="3">${label}</th><td>${feature.formatMoney(subtotalAsk)}</td><td>${feature.formatMoney(subtotalBid)}</td></tr>`, ...rows.map((row) => this.renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, chestDailyCount, chestLabel))
+      // 掉落物表按普通宝箱、精炼宝箱、通关奖励三类分节展示，各节标题行右侧同时展示该节价值小计。
+      const renderSection = (label, rows, dailyCount, sourceLabel, subtotalAsk, subtotalBid) => [
+        TemplateRenderer.html`<tr class="mst-dungeon-row-section mst-dungeon-row-subtotal"><th colspan="3">${label}</th><td>${feature.formatMoney(subtotalAsk)}</td><td>${feature.formatMoney(subtotalBid)}</td></tr>`, ...rows.map((row) => this.renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, dailyCount, sourceLabel))
       ];
       const normalLabel = `${i18n.t('normalChestLoot')}（${i18n.t(
       'chestDropsPerDay',
@@ -16894,6 +17885,10 @@
       const refinementLabel = `${i18n.t('refinementChestLoot')}（${i18n.t(
       'chestDropsPerDay',
       feature.formatCount(dropTable.refinementQuantity)
+    )}）`;
+      const directLabel = `${i18n.t('directDungeonLoot')}（${i18n.t(
+      'directDropsPerDay',
+      feature.formatCount(dropTable.dailyRuns)
     )}）`;
       const normalSection = renderSection(
         normalLabel,
@@ -16912,6 +17907,17 @@
               i18n.t('refinementChest'),
               dropTable.refinementAskSubtotal,
               dropTable.refinementBidSubtotal
+            )
+          : [];
+      const directSection =
+        dropTable.directRewardsCount > 0
+          ? renderSection(
+              directLabel,
+              dropTable.rows.filter((row) => row.chestType === 'direct'),
+              dropTable.dailyRuns,
+              '',
+              dropTable.directAskSubtotal,
+              dropTable.directBidSubtotal
             )
           : [];
       return TemplateRenderer.html`
@@ -16936,6 +17942,7 @@
       <tbody>
         ${normalSection}
         ${refinementSection}
+        ${directSection}
       </tbody>
       <tfoot>
         <tr class="mst-dungeon-row-total">
@@ -16949,17 +17956,25 @@
     `;
     },
 
-    renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, chestDailyCount, chestLabel) {
-      // 期望数量悬浮提示展示计算公式与结果：每日该宝箱数量 × 掉率 × 平均掉落数量，换行后给出结果。
+    renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, dailyCount, sourceLabel) {
+      // 期望数量悬浮提示展示计算公式与结果：宝箱按每日开箱数，通关奖励按每日轮次，换行后给出结果。
       const formulaTitle =
-        i18n.t(
-          'expectedQuantityFormula',
-          feature.formatCount(chestDailyCount),
-          chestLabel,
-          feature.formatDropRate(row.dropRate),
-          row.minCount,
-          row.maxCount
-        ) +
+        (row.chestType === 'direct'
+          ? i18n.t(
+              'directExpectedQuantityFormula',
+              feature.formatCount(dailyCount),
+              feature.formatDropRate(row.dropRate),
+              row.minCount,
+              row.maxCount
+            )
+          : i18n.t(
+              'expectedQuantityFormula',
+              feature.formatCount(dailyCount),
+              sourceLabel,
+              feature.formatDropRate(row.dropRate),
+              row.minCount,
+              row.maxCount
+            )) +
         '\n' +
         i18n.t('expectedQuantityResult', feature.formatCount(row.quantity));
       const quantityRange = row.minCount === row.maxCount ? String(row.minCount) : `${row.minCount}-${row.maxCount}`;
@@ -16989,7 +18004,7 @@
 
     getItemIconHref(_feature, itemHrid) {
       const {utils} = DungeonProfitCalculatorFeature.ctx;
-      const sprite = utils?.getSpriteUrl?.('items') || '/static/media/items_sprite.f58c9476.svg';
+      const sprite = utils?.getSpriteUrl?.('items') || '/static/media/items_sprite.98a5518f.svg';
       return `${sprite}#${utils?.substrLastSlash?.(itemHrid) || itemHrid}`;
     },
 
@@ -17148,7 +18163,7 @@
       this.root = null;
       this.helpController = null;
       this.state = null;
-      // 页签默认停在第一个页签（批量模拟）；批量列表在弹窗关闭后保留，重新打开时按保存配置或默认四地图恢复。
+      // 页签默认停在第一个页签（批量模拟）；批量列表在弹窗关闭后保留，重新打开时按保存配置或默认全部地图恢复。
       this.batchEnabled = DEFAULT_SIM_BATCH;
       this.batchRows = [];
       this.batchNextRowId = 0;
@@ -17279,7 +18294,7 @@
   // 与战斗模拟导入共用神龛生效等级规则：min(个人公会增益等级, 公会神龛等级)。
 
   // eds-milkonomy-constants
-  // 与 EDS 的 INCLUDE_ITEMS 和各类同步配置保持一致；装备详情仍使用游戏官方 clientData。
+  // 与 EDS 的 INCLUDE_ITEMS 和各类同步配置保持一致，并追加当前版本新增的纯生活装备；装备详情仍使用游戏官方 clientData。
   const EDS_INCLUDE_ITEM_HRIDS = new Set([
     '/items/advanced_alchemy_charm', '/items/advanced_brewing_charm', '/items/advanced_cheesesmithing_charm', '/items/advanced_cooking_charm', '/items/advanced_crafting_charm',
     '/items/advanced_enhancing_charm', '/items/advanced_foraging_charm', '/items/advanced_milking_charm', '/items/advanced_tailoring_charm', '/items/advanced_woodcutting_charm',
@@ -17302,22 +18317,24 @@
     '/items/earrings_of_gathering', '/items/earrings_of_rare_find', '/items/enchanted_gloves', '/items/enhancers_bottoms', '/items/enhancers_top',
     '/items/expert_alchemy_charm', '/items/expert_brewing_charm', '/items/expert_cheesesmithing_charm', '/items/expert_cooking_charm', '/items/expert_crafting_charm',
     '/items/expert_enhancing_charm', '/items/expert_foraging_charm', '/items/expert_milking_charm', '/items/expert_tailoring_charm', '/items/expert_woodcutting_charm',
-    '/items/eye_watch', '/items/foragers_bottoms', '/items/foragers_top', '/items/gatherer_cape', '/items/gatherer_cape_refined',
-    '/items/grandmaster_alchemy_charm', '/items/grandmaster_brewing_charm', '/items/grandmaster_cheesesmithing_charm', '/items/grandmaster_cooking_charm', '/items/grandmaster_crafting_charm',
-    '/items/grandmaster_enhancing_charm', '/items/grandmaster_foraging_charm', '/items/grandmaster_milking_charm', '/items/grandmaster_tailoring_charm', '/items/grandmaster_woodcutting_charm',
-    '/items/guzzling_pouch', '/items/holy_alembic', '/items/holy_brush', '/items/holy_chisel', '/items/holy_enhancer',
-    '/items/holy_hammer', '/items/holy_hatchet', '/items/holy_needle', '/items/holy_pot', '/items/holy_shears',
-    '/items/holy_spatula', '/items/lumberjacks_bottoms', '/items/lumberjacks_top', '/items/master_alchemy_charm', '/items/master_brewing_charm',
-    '/items/master_cheesesmithing_charm', '/items/master_cooking_charm', '/items/master_crafting_charm', '/items/master_enhancing_charm', '/items/master_foraging_charm',
-    '/items/master_milking_charm', '/items/master_tailoring_charm', '/items/master_woodcutting_charm', '/items/necklace_of_efficiency', '/items/necklace_of_speed',
-    '/items/necklace_of_wisdom', '/items/philosophers_earrings', '/items/philosophers_necklace', '/items/philosophers_ring', '/items/rainbow_alembic',
-    '/items/rainbow_brush', '/items/rainbow_chisel', '/items/rainbow_enhancer', '/items/rainbow_hammer', '/items/rainbow_hatchet',
-    '/items/rainbow_needle', '/items/rainbow_pot', '/items/rainbow_shears', '/items/rainbow_spatula', '/items/red_culinary_hat',
-    '/items/ring_of_essence_find', '/items/ring_of_gathering', '/items/ring_of_rare_find', '/items/tailors_bottoms', '/items/tailors_top',
-    '/items/trainee_alchemy_charm', '/items/trainee_brewing_charm', '/items/trainee_cheesesmithing_charm', '/items/trainee_cooking_charm', '/items/trainee_crafting_charm',
-    '/items/trainee_enhancing_charm', '/items/trainee_foraging_charm', '/items/trainee_milking_charm', '/items/trainee_tailoring_charm', '/items/trainee_woodcutting_charm',
-    '/items/verdant_alembic', '/items/verdant_brush', '/items/verdant_chisel', '/items/verdant_enhancer', '/items/verdant_hammer',
-    '/items/verdant_hatchet', '/items/verdant_needle', '/items/verdant_pot', '/items/verdant_shears', '/items/verdant_spatula'
+    '/items/explorers_boots', '/items/explorers_boots_refined', '/items/explorers_gloves', '/items/explorers_gloves_refined', '/items/explorers_hat',
+    '/items/explorers_hat_refined', '/items/explorers_watch', '/items/explorers_watch_refined', '/items/eye_watch', '/items/foragers_bottoms',
+    '/items/foragers_top', '/items/gatherer_cape', '/items/gatherer_cape_refined', '/items/grandmaster_alchemy_charm', '/items/grandmaster_brewing_charm',
+    '/items/grandmaster_cheesesmithing_charm', '/items/grandmaster_cooking_charm', '/items/grandmaster_crafting_charm', '/items/grandmaster_enhancing_charm', '/items/grandmaster_foraging_charm',
+    '/items/grandmaster_milking_charm', '/items/grandmaster_tailoring_charm', '/items/grandmaster_woodcutting_charm', '/items/guzzling_pouch', '/items/holy_alembic',
+    '/items/holy_brush', '/items/holy_chisel', '/items/holy_enhancer', '/items/holy_hammer', '/items/holy_hatchet',
+    '/items/holy_needle', '/items/holy_pot', '/items/holy_shears', '/items/holy_spatula', '/items/lumberjacks_bottoms',
+    '/items/lumberjacks_top', '/items/master_alchemy_charm', '/items/master_brewing_charm', '/items/master_cheesesmithing_charm', '/items/master_cooking_charm',
+    '/items/master_crafting_charm', '/items/master_enhancing_charm', '/items/master_foraging_charm', '/items/master_milking_charm', '/items/master_tailoring_charm',
+    '/items/master_woodcutting_charm', '/items/necklace_of_efficiency', '/items/necklace_of_speed', '/items/necklace_of_wisdom', '/items/philosophers_earrings',
+    '/items/philosophers_necklace', '/items/philosophers_ring', '/items/rainbow_alembic', '/items/rainbow_brush', '/items/rainbow_chisel',
+    '/items/rainbow_enhancer', '/items/rainbow_hammer', '/items/rainbow_hatchet', '/items/rainbow_needle', '/items/rainbow_pot',
+    '/items/rainbow_shears', '/items/rainbow_spatula', '/items/red_culinary_hat', '/items/ring_of_essence_find', '/items/ring_of_gathering',
+    '/items/ring_of_rare_find', '/items/tailors_bottoms', '/items/tailors_top', '/items/trainee_alchemy_charm', '/items/trainee_brewing_charm',
+    '/items/trainee_cheesesmithing_charm', '/items/trainee_cooking_charm', '/items/trainee_crafting_charm', '/items/trainee_enhancing_charm', '/items/trainee_foraging_charm',
+    '/items/trainee_milking_charm', '/items/trainee_tailoring_charm', '/items/trainee_woodcutting_charm', '/items/verdant_alembic', '/items/verdant_brush',
+    '/items/verdant_chisel', '/items/verdant_enhancer', '/items/verdant_hammer', '/items/verdant_hatchet', '/items/verdant_needle',
+    '/items/verdant_pot', '/items/verdant_shears', '/items/verdant_spatula'
   ]);
 
   const EDS_SKILL_TO_HOUSE_MAP = {
@@ -17360,7 +18377,7 @@
       'bestiary_points_200', 'brew_ultra_magic_coffee', 'build_room_level_6', 'clear_chimerical_den', 'clear_sinister_circus',
       'collect_branch_of_insight', 'collect_butter_of_proficiency', 'collect_thread_of_expertise', 'collection_points_1000', 'craft_dungeon_equipment',
       'defeat_crystal_colossus', 'defeat_dusk_revenant', 'enhance_level_80_to_10', 'equip_expert_task_badge', 'labyrinth_floor_6',
-      'total_level_1500'
+      'create_talisman', 'equip_belt', 'gather_level_100_resource', 'total_level_1500'
     ], adept: [
       'bestiary_points_40', 'build_room_level_1', 'buy_trainee_charm', 'collection_points_200', 'cook_peach_yogurt',
       'craft_jewelry', 'decompose_bamboo_gloves', 'defeat_gobo_chieftain', 'defeat_luna_empress', 'defeat_the_watcher',
@@ -17369,7 +18386,7 @@
       'bestiary_points_400', 'build_room_level_8', 'clear_enchanted_fortress', 'clear_pirate_cove', 'clear_t1_dungeon_10_times',
       'collection_points_2000', 'craft_celestial_tool_or_outfit', 'craft_master_charm', 'defeat_demonic_overlord_t1', 'defeat_stalactite_golem_t5',
       'enhance_level_90_to_10', 'labyrinth_floor_8', 'refine_dungeon_equipment', 'tailor_gluttonous_or_guzzling_pouch', 'total_level_1800',
-      'transmute_philosophers_stone'
+      'transmute_philosophers_stone', 'clear_constellation_temple', 'defeat_elder_dragon', 'equip_explorers_equipment', 'upgrade_talisman_to_4_modifiers'
     ], beginner: [
       'complete_tutorial', 'cook_apple_gummy', 'craft_wooden_bow', 'defeat_jerry', 'gather_milk',
       'total_level_100'
@@ -18045,7 +19062,7 @@
 
   // eds-milkonomy-feature
   class EdsMilkonomyFeature {
-    // 与 EDS 的 INCLUDE_ITEMS 完全一致；装备详情使用游戏官方 clientData。
+    // 保留 EDS 原白名单，并追加当前版本新增的纯生活装备；装备详情使用游戏官方 clientData。
     static INCLUDE_ITEM_HRIDS = EDS_INCLUDE_ITEM_HRIDS;
 
     static SKILL_TO_HOUSE_MAP = EDS_SKILL_TO_HOUSE_MAP;
@@ -19100,7 +20117,7 @@
   const enhancementCostFormatters = {
     getItemIconHref(itemHrid) {
       const {utils} = this.ctx;
-      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.f58c9476.svg';
+      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.98a5518f.svg';
       return `${sprite}#${utils.substrLastSlash(itemHrid)}`;
     },
 
@@ -20083,10 +21100,13 @@
           let baseDamageFlat = abilityEffect ? abilityEffect.damageFlat : 0;
           let baseDamageRatio = abilityEffect ? abilityEffect.damageRatio : 1;
           let armorDamageRatioFlat = abilityEffect ? abilityEffect.armorDamageRatio * source.combatDetails.totalArmor : 0;
-          let sourceMinDamage = sourceDamageMultiplier * (1 + baseDamageFlat + armorDamageRatioFlat);
+          let overallResistanceDamageFlat = abilityEffect
+            ? (abilityEffect.overallResistanceDamageRatio || 0) * (source.combatDetails.totalOverallResistance || 0)
+            : 0;
+          let bonusDamageFlat = armorDamageRatioFlat + overallResistanceDamageFlat;
+          let sourceMinDamage = sourceDamageMultiplier * (1 + baseDamageFlat + bonusDamageFlat);
           let sourceMaxDamage =
-            sourceDamageMultiplier *
-            (baseDamageRatio * sourceAutoAttackMaxDamage + baseDamageFlat + armorDamageRatioFlat);
+            sourceDamageMultiplier * (baseDamageRatio * sourceAutoAttackMaxDamage + baseDamageFlat + bonusDamageFlat);
           if (Math.random() < critChance) {
             sourceMaxDamage = sourceMaxDamage * (1 + bonusCritDamage);
             sourceMinDamage = sourceMaxDamage;
@@ -21445,6 +22465,7 @@
           this.duration = buff.duration;
           this.multiplierForSkillHrid = buff.multiplierForSkillHrid ?? '';
           this.multiplierPerSkillLevel = buff.multiplierPerSkillLevel ?? 0;
+          this.isPerDamageDealt = Boolean(buff.isPerDamageDealt);
         }
       };
       var buff_default = Buff;
@@ -21762,6 +22783,9 @@
               damageOverTimeRatio: effect.damageOverTimeRatio,
               damageOverTimeDuration: effect.damageOverTimeDuration,
               armorDamageRatio: effect.armorDamageRatio + (this.level - 1) * effect.armorDamageRatioLevelBonus,
+              overallResistanceDamageRatio:
+                (effect.overallResistanceDamageRatio ?? 0) +
+                (this.level - 1) * (effect.overallResistanceDamageRatioLevelBonus ?? 0),
               hpDrainRatio: effect.hpDrainRatio,
               pierceChance: effect.pierceChance,
               blindChance: effect.blindChance,
@@ -21896,6 +22920,7 @@
             totalWaterResistance: 0.4,
             totalNatureResistance: 0.4,
             totalFireResistance: 0.4,
+            totalOverallResistance: 0.3,
             abilityHaste: 0,
             tenacity: 0,
             totalThreat: 100,
@@ -22132,6 +23157,13 @@
             this.combatDetails.totalFireResistance += boost.flatBoost;
             this.combatDetails.totalFireResistance += baseFireResistance * boost.ratioBoost;
           }
+          this.combatDetails.totalOverallResistance =
+            (this.combatDetails.totalArmor +
+              (this.combatDetails.totalWaterResistance +
+                this.combatDetails.totalNatureResistance +
+                this.combatDetails.totalFireResistance) /
+                3) /
+            2;
           let hpRegenBoosts = this.getBuffBoost('/buff_types/hp_regen');
           this.combatDetails.combatStats.hpRegenPer10 +=
             this.combatDetails.combatStats.hpRegenPer10 * hpRegenBoosts.ratioBoost;
@@ -23526,6 +24558,7 @@
             todoAbilities.push(new ability_default('bloom'));
           }
           for (const todoAbility of todoAbilities) {
+            source.lastAbilityDamageDealt = 0;
             for (const abilityEffect of todoAbility.abilityEffects) {
               switch (abilityEffect.effectType) {
                 case '/ability_effect_types/buff':
@@ -23620,9 +24653,16 @@
             throw new Error('Unsupported target type for buff ability effect: ' + ability.hrid);
           }
           for (const buff of abilityEffect.buffs) {
-            source.addBuff(buff, this.simulationTime);
+            let appliedBuff = buff;
+            if (buff.isPerDamageDealt) {
+              appliedBuff = deepClone(buff);
+              const damageDealt = Math.max(0, Number(source.lastAbilityDamageDealt) || 0);
+              appliedBuff.flatBoost = (Number(appliedBuff.flatBoost) || 0) * damageDealt;
+              appliedBuff.ratioBoost = (Number(appliedBuff.ratioBoost) || 0) * damageDealt;
+            }
+            source.addBuff(appliedBuff, this.simulationTime);
             let checkBuffExpirationEvent = new checkBuffExpirationEvent_default(
-              this.simulationTime + buff.duration,
+              this.simulationTime + appliedBuff.duration,
               source
             );
             this.eventQueue.addEvent(checkBuffExpirationEvent);
@@ -23720,6 +24760,9 @@
                 break;
               }
               let attackResult = combatUtilities_default.processAttack(source, target, abilityEffect);
+              if (attackResult.didHit) {
+                source.lastAbilityDamageDealt = (source.lastAbilityDamageDealt || 0) + attackResult.damageDone;
+              }
               if (this.zone?.isDungeon && target.isPlayer && attackResult.didHit && attackResult.damageDone > 0) {
                 const log = this.generateCombatLog(source, ability.hrid, target, attackResult);
                 this.addToWipeLogs(log);
@@ -24905,13 +25948,13 @@
 
   const EQUIPMENT_COMPARISON_UNIQUE_STAT_KEYS = new Set([
     'weaken', 'fury', 'parry', 'mayhem', 'curse',
-    'pierce', 'ripple', 'bloom', 'blaze'
+    'pierce', 'ripple', 'bloom', 'blaze', 'finisher'
   ]);
 
   const EQUIPMENT_COMPARISON_FLAT_STAT_KEYS = new Set([
     'abilityHaste', 'maxHitpoints', 'maxManapoints', 'armor', 'waterResistance',
     'natureResistance', 'fireResistance', 'tenacity', 'threat', 'foodSlots',
-    'drinkSlots'
+    'drinkSlots', 'talismanSlots'
   ]);
 
   const EQUIPMENT_COMPARISON_SKILL_STAT_KEYS = new Set([
@@ -25774,7 +26817,7 @@
   const equipmentComparisonFormatters = {
     getItemIconHref(feature, itemHrid) {
       const {utils} = feature.ctx;
-      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.f58c9476.svg';
+      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.98a5518f.svg';
       return `${sprite}#${utils.substrLastSlash(itemHrid)}`;
     },
 
@@ -27291,7 +28334,7 @@
       const houseSpriteUrl =
         utils.getSvgSpriteUrl('[class*="HousePanel_houseRoom__"] svg use') ||
         utils.getSpriteUrl('misc') ||
-        '/static/media/misc_sprite.02869244.svg';
+        '/static/media/misc_sprite.f194f31e.svg';
       const houseNameToHrid = new Map();
 
       Object.entries(ui.houseDetails).forEach(
@@ -30208,9 +31251,9 @@ body:has(.mst-swal2-popup) .mst-market-history-listing-hint{z-index:auto}
   // 「管理」页签的数据修复用于清理历史版本写下的结构性问题数据，见 store.js 的 repair 段。
 
   const SAVE_DEBOUNCE_MS = 500;
-  // 帮助页签里给出的食用工具桥接脚本地址：固定在提交 4851b02（桥接脚本 v1.2.0），
+  // 帮助页签里给出的食用工具桥接脚本地址：固定在提交 86f4899（桥接脚本 v1.2.0），
   // 内容不随仓库后续更新而变，避免用户拿到改到一半的版本。
-  const EDIBLE_BRIDGE_PINNED_COMMIT = '4851b0229332a561424e4713fe11851c944f94b2';
+  const EDIBLE_BRIDGE_PINNED_COMMIT = '86f489919a81c8d80fd0a0b1ae77d330d3585028';
   const EDIBLE_BRIDGE_URL =
     'https://cdn.jsdelivr.net/gh/sunrishe/mwi-sunrishe-toolkit@' +
     EDIBLE_BRIDGE_PINNED_COMMIT +
@@ -31086,7 +32129,7 @@ body:has(.mst-swal2-popup) .mst-market-history-listing-hint{z-index:auto}
 
     getItemIconHref(itemHrid) {
       const {utils} = this.ctx;
-      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.f58c9476.svg';
+      const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.98a5518f.svg';
       return `${sprite}#${utils.substrLastSlash(itemHrid)}`;
     }
 
@@ -33237,7 +34280,7 @@ body:has(.mst-swal2-popup) .mst-market-history-listing-hint{z-index:auto}
 
   // 队列跟踪器：以官方 CharacterAction.id 为准判定行动队列变动事件。
   // 纯逻辑边界，不依赖 DOM、DataHub 或 i18n，事件文案由装配层生成。
-  // 官方合并语义（main.*.chunk.js handleMessageActionsUpdated，v1.20260927.0）：
+  // 官方合并语义（main.*.chunk.js handleMessageActionsUpdated，v1.20261223.0）：
   // endCharacterActions 中 isDone=true 的行动从队列移除，其余按 id upsert，
   // 最后 partyID 非 0（组队/战斗行动）排在前、partyID 为 0 的在后、各组按 ordinal 升序。
 
@@ -34774,7 +35817,7 @@ body:has(.mst-swal2-popup) .mst-market-history-listing-hint{z-index:auto}
     renderDropdown(dropdown) {
       const {TemplateRenderer, i18n, utils} = this.ctx;
       if (!dropdown) return;
-      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+      const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
       TemplateRenderer.render(
         () => TemplateRenderer.html`
   <div class="mst-toolkit-dropdown-title">${i18n.t('toolkitTitle')}</div>
@@ -35940,6 +36983,8 @@ to{transform:translateY(0);opacity:1}
     // 市场数据源按当前入口域名自身读取：油猴头部 @match 已覆盖 www/裸域/test 三种格式的两个域名，
     // 任何入口页面都直接读取本站点的 game_data/marketplace.json，不跨域名混用。
     const marketUrl = `https://${hostname}/game_data/marketplace.json`;
+    // 市场指导价（marketItemValues）由游戏按版本号从本站点的 game_data/market_values.json 拉取。
+    const marketValuesUrl = `https://${hostname}/game_data/market_values.json`;
 
     // CONFIG 只保存运行期环境和阈值，具体业务常量集中放在 common/constants.js。
     const CONFIG = {
@@ -35949,6 +36994,7 @@ to{transform:translateY(0);opacity:1}
       PROFILE_CACHE_LIMIT,
       PROFILE_CACHE_MAX_BYTES,
       MARKET_URL: marketUrl,
+      MARKET_VALUES_URL: marketValuesUrl,
       characterId: new URLSearchParams(window.location.search).get('characterId'),
       MIN_FROM_LEVEL: HOUSE_MIN_FROM_LEVEL,
       MAX_FROM_LEVEL: HOUSE_MAX_FROM_LEVEL,

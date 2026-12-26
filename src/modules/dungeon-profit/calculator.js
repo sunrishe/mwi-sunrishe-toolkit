@@ -4,9 +4,6 @@ import {COWBELL_BAG_FALLBACK_PRICE, COWBELL_TAX_MULTIPLIER, MARKET_TAX_MULTIPLIE
 // 战斗掉落数量固定按 29.5% 处理，5 人基准下每车普通宝箱期望为 5/5 × 1.295 = 1.295。
 const DUNGEON_COMBAT_DROP_QUANTITY = 0.295;
 const DUNGEON_NORMAL_CHEST_EXPECTATION = 5 * (1 + DUNGEON_COMBAT_DROP_QUANTITY);
-const DUNGEON_REFINEMENT_RATE_BY_TIER = Object.freeze([
-  0, 0.33, 1
-]);
 
 // dungeon-profit-calculation-methods
 const dungeonProfitCalculationMethods = {
@@ -34,7 +31,10 @@ const dungeonProfitCalculationMethods = {
     if (!dungeonInfo || !(minutes > 0)) return null;
 
     const tier = Math.max(0, Math.min(2, Math.trunc(Number(difficultyTier) || 0)));
-    const refinementRate = DUNGEON_REFINEMENT_RATE_BY_TIER[tier];
+    const rewardDropTable = dungeonInfo.rewardDropTable || [];
+    // 从当前官方奖励表读取精炼宝箱掉落条目并按新版难度系数缩放，避免继续沿用旧版 T1 系数。
+    const refinementReward = rewardDropTable.find((drop) => String(drop.itemHrid || '').endsWith('_refinement_chest'));
+    const refinementRate = refinementReward ? this.getDropRate(refinementReward, tier) : 0;
     const size = Math.max(1, Math.min(5, Math.trunc(Number(partySize) || 5)));
     const clears = (24 * 60) / minutes;
     // 官方公式：每车普通宝箱 = 5 ÷ 队伍人数 × (1 + 战斗掉落数量)。
@@ -44,19 +44,42 @@ const dungeonProfitCalculationMethods = {
     const normalQuantity = clears * normalPerRun;
     const refinementQuantity = clears * refinementPerRun;
     const totalChestQuantity = normalQuantity + refinementQuantity;
-    // 地下城结束奖励按上述宝箱期望生成，战斗掉落率等其他 Buff 不参与。
-    const createRewards = (normalChestQuantity, refinementChestQuantity) =>
-      (dungeonInfo.rewardDropTable || []).map((drop) => ({
-        ...drop,
-        isRefinement: String(drop.itemHrid || '').includes('_refinement_chest'),
-        quantity: String(drop.itemHrid || '').includes('_refinement_chest')
-          ? refinementChestQuantity
-          : normalChestQuantity
-      }));
-    const rewards = createRewards(normalQuantity, refinementQuantity);
-    const rewardsPerRun = createRewards(normalPerRun, refinementPerRun);
+    // 官方 rewardDropTable 同时含宝箱和通关概率掉落；后者独立于宝箱数量、队伍人数与开箱钥匙。
+    const chestRewards = rewardDropTable.filter((drop) => String(drop.itemHrid || '').endsWith('_chest'));
+    const directRewardDefinitions = rewardDropTable.filter((drop) => !String(drop.itemHrid || '').endsWith('_chest'));
+    const createChestRewards = (normalChestQuantity, refinementChestQuantity) =>
+      chestRewards.map((drop) => {
+        const isRefinement = String(drop.itemHrid || '').endsWith('_refinement_chest');
+        return {
+          ...drop,
+          isRefinement,
+          quantity: isRefinement ? refinementChestQuantity : normalChestQuantity
+        };
+      });
+    const rewards = createChestRewards(normalQuantity, refinementQuantity);
+    const rewardsPerRun = createChestRewards(normalPerRun, refinementPerRun);
     const expectation = this.calculateExpectedChestDrops(rewards);
     const expectationPerRun = this.calculateExpectedChestDrops(rewardsPerRun);
+    const directRewards = directRewardDefinitions.flatMap((drop) => {
+      const quantityPerRun = this.getExpectedCount(drop, tier);
+      const quantity = clears * quantityPerRun;
+      if (!(quantity > 0)) return [];
+      return [
+        {
+          itemHrid: drop.itemHrid,
+          dropRate: this.getDropRate(drop, tier),
+          minCount: Number(drop.minCount || 0),
+          maxCount: Number(drop.maxCount || 0),
+          quantityPerRun,
+          quantity
+        }
+      ];
+    });
+    const directRewardQuantity = directRewards.reduce((sum, drop) => sum + drop.quantity, 0);
+    const directDrops = new Map();
+    directRewards.forEach((drop) => {
+      directDrops.set(drop.itemHrid, Number(directDrops.get(drop.itemHrid) || 0) + drop.quantity);
+    });
     const ticketHrid = dungeonInfo.keyItemHrid;
     const materialSettings = this.getMaterialSettings(useArtisanTea, useGuzzlingPouch, guzzlingLevel);
     const missingPrices = new Set();
@@ -76,8 +99,18 @@ const dungeonProfitCalculationMethods = {
       missingPrices,
       outputOptions
     );
+    const directRewardOutput = this.valueExpectedDrops(
+      directDrops,
+      tokenValues,
+      applyMarketTax,
+      missingPrices,
+      outputOptions
+    );
     const allDrops = new Map(expectation.normalDrops);
     expectation.refinementDrops.forEach((quantity, itemHrid) => {
+      allDrops.set(itemHrid, Number(allDrops.get(itemHrid) || 0) + quantity);
+    });
+    directDrops.forEach((quantity, itemHrid) => {
       allDrops.set(itemHrid, Number(allDrops.get(itemHrid) || 0) + quantity);
     });
     const totalOutput = this.valueExpectedDrops(allDrops, tokenValues, applyMarketTax, missingPrices, outputOptions);
@@ -97,6 +130,13 @@ const dungeonProfitCalculationMethods = {
       missingPrices,
       outputOptions
     );
+    const directRewardPretaxOutput = this.valueExpectedDrops(
+      directDrops,
+      pretaxTokenValues,
+      undefined,
+      missingPrices,
+      outputOptions
+    );
     // 宝箱掉落物表格：官方宝箱直接掉落条目，固定按税前报价估值，不递归展开嵌套宝箱。
     const dropTable = this.buildDropTable(
       expectation,
@@ -105,7 +145,7 @@ const dungeonProfitCalculationMethods = {
       refinementQuantity,
       pretaxTokenValues,
       missingPrices,
-      outputOptions
+      {...outputOptions, directRewards, dailyRuns: clears}
     );
     const createOpeningKeyQuantities = (dailyKeys, perRunKeys) =>
       [
@@ -181,9 +221,15 @@ const dungeonProfitCalculationMethods = {
       const refinementChestUnitProfitOptimistic =
         refinementQuantity > 0 ? refinementChestDailyProfitOptimistic / refinementQuantity : 0;
       const profitConservative =
-        normalChestDailyProfitConservative + refinementChestDailyProfitConservative - dailyConsumablesCostCoins;
+        normalChestDailyProfitConservative +
+        refinementChestDailyProfitConservative +
+        directRewardOutput.bidTotal -
+        dailyConsumablesCostCoins;
       const profitOptimistic =
-        normalChestDailyProfitOptimistic + refinementChestDailyProfitOptimistic - dailyConsumablesCostCoins;
+        normalChestDailyProfitOptimistic +
+        refinementChestDailyProfitOptimistic +
+        directRewardOutput.askTotal -
+        dailyConsumablesCostCoins;
       return {
         ticketPrices,
         openingKeys,
@@ -224,9 +270,11 @@ const dungeonProfitCalculationMethods = {
       : selectedCosts.refinementOpeningCostOptimistic;
     const normalRevenue = sellSide === 'ask' ? normalOutput.askTotal : normalOutput.bidTotal;
     const refinementRevenue = sellSide === 'ask' ? refinementOutput.askTotal : refinementOutput.bidTotal;
+    const directRewardRevenue = sellSide === 'ask' ? directRewardOutput.askTotal : directRewardOutput.bidTotal;
     const normalChestDailyProfit = normalRevenue - ticketCost - normalOpeningCost;
     const refinementChestDailyProfit = refinementRevenue - refinementOpeningCost;
-    const profit = normalChestDailyProfit + refinementChestDailyProfit - dailyConsumablesCostCoins;
+    const profit =
+      normalChestDailyProfit + refinementChestDailyProfit + directRewardRevenue - dailyConsumablesCostCoins;
     const customScenario = {
       keySource,
       buySide,
@@ -256,6 +304,10 @@ const dungeonProfitCalculationMethods = {
       normalQuantity,
       refinementQuantity,
       totalChestQuantity,
+      directRewards,
+      directRewardQuantity,
+      directRewardRevenueConservative: directRewardOutput.bidTotal,
+      directRewardRevenueOptimistic: directRewardOutput.askTotal,
       openingKeys: openingKeyQuantities,
       openingKeyQuantity,
       openingKeyQuantityPerRun,
@@ -268,6 +320,8 @@ const dungeonProfitCalculationMethods = {
       normalChestOutputOptimistic: normalPretaxOutput.askTotal,
       refinementChestOutputConservative: refinementPretaxOutput.bidTotal,
       refinementChestOutputOptimistic: refinementPretaxOutput.askTotal,
+      directRewardOutputConservative: directRewardPretaxOutput.bidTotal,
+      directRewardOutputOptimistic: directRewardPretaxOutput.askTotal,
       totalRevenueConservative,
       totalRevenueOptimistic,
       dropTable,
@@ -297,7 +351,7 @@ const dungeonProfitDataMethods = {
     const tier = Math.max(0, Math.trunc(Number(difficultyTier) || 0));
     const scaledRate = Array.isArray(drop.dropRate)
       ? Number(drop.dropRate[tier] || 0)
-      : (Number(drop.dropRate || 0) + Number(drop.dropRatePerDifficultyTier || 0) * tier) * (1 + 0.1 * tier);
+      : (Number(drop.dropRate || 0) + Number(drop.dropRatePerDifficultyTier || 0) * tier) * (1 + 0.2 * tier);
     return Math.max(0, Math.min(1, scaledRate));
   },
 
@@ -637,6 +691,29 @@ const dungeonProfitExpectationMethods = {
         'normal'
       ), ...buildRows(expectation.refinementEntryTriggers, 'refinement')
     ];
+    // 通关概率掉落直接取自 rewardDropTable，不与宝箱数量相乘；期望数量仍按每日轮次 × 生效掉率 × 数量区间计算。
+    const directRewards = Array.isArray(options.directRewards) ? options.directRewards : [];
+    const directRows = directRewards.flatMap((reward) => {
+      const quantity = Number(reward?.quantity) || 0;
+      if (!(quantity > 0)) return [];
+      const itemHrid = reward.itemHrid;
+      const price = itemPriceMap.get(itemHrid) || {ask: 0, bid: 0};
+      return [
+        {
+          chestType: 'direct',
+          itemHrid,
+          dropRate: Number(reward.dropRate) || 0,
+          minCount: Number(reward.minCount) || 0,
+          maxCount: Number(reward.maxCount) || 0,
+          quantity,
+          ask: price.ask,
+          bid: price.bid,
+          askValue: quantity * price.ask,
+          bidValue: quantity * price.bid
+        }
+      ];
+    });
+    rows.push(...directRows);
     // 合计与小计为该掉落列表的折算价值之和；宝箱行按展开内容估值。
     const quantityTotal = rows.reduce((sum, row) => sum + row.quantity, 0);
     const askTotal = rows.reduce((sum, row) => sum + row.askValue, 0);
@@ -645,12 +722,16 @@ const dungeonProfitExpectationMethods = {
       rows.filter((row) => row.chestType === chestType).reduce((sum, row) => sum + row[key], 0);
     return {
       rows,
+      dailyRuns: Number(options.dailyRuns) || 0,
+      directRewardsCount: directRows.length,
       normalQuantity,
       refinementQuantity,
       normalAskSubtotal: subtotalOf('normal', 'askValue'),
       normalBidSubtotal: subtotalOf('normal', 'bidValue'),
       refinementAskSubtotal: subtotalOf('refinement', 'askValue'),
       refinementBidSubtotal: subtotalOf('refinement', 'bidValue'),
+      directAskSubtotal: subtotalOf('direct', 'askValue'),
+      directBidSubtotal: subtotalOf('direct', 'bidValue'),
       quantityTotal,
       askTotal,
       bidTotal

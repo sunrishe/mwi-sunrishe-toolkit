@@ -2,7 +2,7 @@
 import {computeShrineLevels} from '../combat-sim-import/export-builder.js';
 
 // eds-milkonomy-constants
-// 与 EDS 的 INCLUDE_ITEMS 和各类同步配置保持一致；装备详情仍使用游戏官方 clientData。
+// 与 EDS 的 INCLUDE_ITEMS 和各类同步配置保持一致，并追加当前版本新增的纯生活装备；装备详情仍使用游戏官方 clientData。
 export const EDS_INCLUDE_ITEM_HRIDS = new Set([
   '/items/advanced_alchemy_charm', '/items/advanced_brewing_charm', '/items/advanced_cheesesmithing_charm', '/items/advanced_cooking_charm', '/items/advanced_crafting_charm',
   '/items/advanced_enhancing_charm', '/items/advanced_foraging_charm', '/items/advanced_milking_charm', '/items/advanced_tailoring_charm', '/items/advanced_woodcutting_charm',
@@ -25,22 +25,24 @@ export const EDS_INCLUDE_ITEM_HRIDS = new Set([
   '/items/earrings_of_gathering', '/items/earrings_of_rare_find', '/items/enchanted_gloves', '/items/enhancers_bottoms', '/items/enhancers_top',
   '/items/expert_alchemy_charm', '/items/expert_brewing_charm', '/items/expert_cheesesmithing_charm', '/items/expert_cooking_charm', '/items/expert_crafting_charm',
   '/items/expert_enhancing_charm', '/items/expert_foraging_charm', '/items/expert_milking_charm', '/items/expert_tailoring_charm', '/items/expert_woodcutting_charm',
-  '/items/eye_watch', '/items/foragers_bottoms', '/items/foragers_top', '/items/gatherer_cape', '/items/gatherer_cape_refined',
-  '/items/grandmaster_alchemy_charm', '/items/grandmaster_brewing_charm', '/items/grandmaster_cheesesmithing_charm', '/items/grandmaster_cooking_charm', '/items/grandmaster_crafting_charm',
-  '/items/grandmaster_enhancing_charm', '/items/grandmaster_foraging_charm', '/items/grandmaster_milking_charm', '/items/grandmaster_tailoring_charm', '/items/grandmaster_woodcutting_charm',
-  '/items/guzzling_pouch', '/items/holy_alembic', '/items/holy_brush', '/items/holy_chisel', '/items/holy_enhancer',
-  '/items/holy_hammer', '/items/holy_hatchet', '/items/holy_needle', '/items/holy_pot', '/items/holy_shears',
-  '/items/holy_spatula', '/items/lumberjacks_bottoms', '/items/lumberjacks_top', '/items/master_alchemy_charm', '/items/master_brewing_charm',
-  '/items/master_cheesesmithing_charm', '/items/master_cooking_charm', '/items/master_crafting_charm', '/items/master_enhancing_charm', '/items/master_foraging_charm',
-  '/items/master_milking_charm', '/items/master_tailoring_charm', '/items/master_woodcutting_charm', '/items/necklace_of_efficiency', '/items/necklace_of_speed',
-  '/items/necklace_of_wisdom', '/items/philosophers_earrings', '/items/philosophers_necklace', '/items/philosophers_ring', '/items/rainbow_alembic',
-  '/items/rainbow_brush', '/items/rainbow_chisel', '/items/rainbow_enhancer', '/items/rainbow_hammer', '/items/rainbow_hatchet',
-  '/items/rainbow_needle', '/items/rainbow_pot', '/items/rainbow_shears', '/items/rainbow_spatula', '/items/red_culinary_hat',
-  '/items/ring_of_essence_find', '/items/ring_of_gathering', '/items/ring_of_rare_find', '/items/tailors_bottoms', '/items/tailors_top',
-  '/items/trainee_alchemy_charm', '/items/trainee_brewing_charm', '/items/trainee_cheesesmithing_charm', '/items/trainee_cooking_charm', '/items/trainee_crafting_charm',
-  '/items/trainee_enhancing_charm', '/items/trainee_foraging_charm', '/items/trainee_milking_charm', '/items/trainee_tailoring_charm', '/items/trainee_woodcutting_charm',
-  '/items/verdant_alembic', '/items/verdant_brush', '/items/verdant_chisel', '/items/verdant_enhancer', '/items/verdant_hammer',
-  '/items/verdant_hatchet', '/items/verdant_needle', '/items/verdant_pot', '/items/verdant_shears', '/items/verdant_spatula'
+  '/items/explorers_boots', '/items/explorers_boots_refined', '/items/explorers_gloves', '/items/explorers_gloves_refined', '/items/explorers_hat',
+  '/items/explorers_hat_refined', '/items/explorers_watch', '/items/explorers_watch_refined', '/items/eye_watch', '/items/foragers_bottoms',
+  '/items/foragers_top', '/items/gatherer_cape', '/items/gatherer_cape_refined', '/items/grandmaster_alchemy_charm', '/items/grandmaster_brewing_charm',
+  '/items/grandmaster_cheesesmithing_charm', '/items/grandmaster_cooking_charm', '/items/grandmaster_crafting_charm', '/items/grandmaster_enhancing_charm', '/items/grandmaster_foraging_charm',
+  '/items/grandmaster_milking_charm', '/items/grandmaster_tailoring_charm', '/items/grandmaster_woodcutting_charm', '/items/guzzling_pouch', '/items/holy_alembic',
+  '/items/holy_brush', '/items/holy_chisel', '/items/holy_enhancer', '/items/holy_hammer', '/items/holy_hatchet',
+  '/items/holy_needle', '/items/holy_pot', '/items/holy_shears', '/items/holy_spatula', '/items/lumberjacks_bottoms',
+  '/items/lumberjacks_top', '/items/master_alchemy_charm', '/items/master_brewing_charm', '/items/master_cheesesmithing_charm', '/items/master_cooking_charm',
+  '/items/master_crafting_charm', '/items/master_enhancing_charm', '/items/master_foraging_charm', '/items/master_milking_charm', '/items/master_tailoring_charm',
+  '/items/master_woodcutting_charm', '/items/necklace_of_efficiency', '/items/necklace_of_speed', '/items/necklace_of_wisdom', '/items/philosophers_earrings',
+  '/items/philosophers_necklace', '/items/philosophers_ring', '/items/rainbow_alembic', '/items/rainbow_brush', '/items/rainbow_chisel',
+  '/items/rainbow_enhancer', '/items/rainbow_hammer', '/items/rainbow_hatchet', '/items/rainbow_needle', '/items/rainbow_pot',
+  '/items/rainbow_shears', '/items/rainbow_spatula', '/items/red_culinary_hat', '/items/ring_of_essence_find', '/items/ring_of_gathering',
+  '/items/ring_of_rare_find', '/items/tailors_bottoms', '/items/tailors_top', '/items/trainee_alchemy_charm', '/items/trainee_brewing_charm',
+  '/items/trainee_cheesesmithing_charm', '/items/trainee_cooking_charm', '/items/trainee_crafting_charm', '/items/trainee_enhancing_charm', '/items/trainee_foraging_charm',
+  '/items/trainee_milking_charm', '/items/trainee_tailoring_charm', '/items/trainee_woodcutting_charm', '/items/verdant_alembic', '/items/verdant_brush',
+  '/items/verdant_chisel', '/items/verdant_enhancer', '/items/verdant_hammer', '/items/verdant_hatchet', '/items/verdant_needle',
+  '/items/verdant_pot', '/items/verdant_shears', '/items/verdant_spatula'
 ]);
 
 export const EDS_SKILL_TO_HOUSE_MAP = {
@@ -83,7 +85,7 @@ export const EDS_ACHIEVEMENT_TIER_MAP = {veteran: [
     'bestiary_points_200', 'brew_ultra_magic_coffee', 'build_room_level_6', 'clear_chimerical_den', 'clear_sinister_circus',
     'collect_branch_of_insight', 'collect_butter_of_proficiency', 'collect_thread_of_expertise', 'collection_points_1000', 'craft_dungeon_equipment',
     'defeat_crystal_colossus', 'defeat_dusk_revenant', 'enhance_level_80_to_10', 'equip_expert_task_badge', 'labyrinth_floor_6',
-    'total_level_1500'
+    'create_talisman', 'equip_belt', 'gather_level_100_resource', 'total_level_1500'
   ], adept: [
     'bestiary_points_40', 'build_room_level_1', 'buy_trainee_charm', 'collection_points_200', 'cook_peach_yogurt',
     'craft_jewelry', 'decompose_bamboo_gloves', 'defeat_gobo_chieftain', 'defeat_luna_empress', 'defeat_the_watcher',
@@ -92,7 +94,7 @@ export const EDS_ACHIEVEMENT_TIER_MAP = {veteran: [
     'bestiary_points_400', 'build_room_level_8', 'clear_enchanted_fortress', 'clear_pirate_cove', 'clear_t1_dungeon_10_times',
     'collection_points_2000', 'craft_celestial_tool_or_outfit', 'craft_master_charm', 'defeat_demonic_overlord_t1', 'defeat_stalactite_golem_t5',
     'enhance_level_90_to_10', 'labyrinth_floor_8', 'refine_dungeon_equipment', 'tailor_gluttonous_or_guzzling_pouch', 'total_level_1800',
-    'transmute_philosophers_stone'
+    'transmute_philosophers_stone', 'clear_constellation_temple', 'defeat_elder_dragon', 'equip_explorers_equipment', 'upgrade_talisman_to_4_modifiers'
   ], beginner: [
     'complete_tutorial', 'cook_apple_gummy', 'craft_wooden_bow', 'defeat_jerry', 'gather_milk',
     'total_level_100'

@@ -188,10 +188,13 @@ export function mstCombatWorkerRuntime() {
         let baseDamageFlat = abilityEffect ? abilityEffect.damageFlat : 0;
         let baseDamageRatio = abilityEffect ? abilityEffect.damageRatio : 1;
         let armorDamageRatioFlat = abilityEffect ? abilityEffect.armorDamageRatio * source.combatDetails.totalArmor : 0;
-        let sourceMinDamage = sourceDamageMultiplier * (1 + baseDamageFlat + armorDamageRatioFlat);
+        let overallResistanceDamageFlat = abilityEffect
+          ? (abilityEffect.overallResistanceDamageRatio || 0) * (source.combatDetails.totalOverallResistance || 0)
+          : 0;
+        let bonusDamageFlat = armorDamageRatioFlat + overallResistanceDamageFlat;
+        let sourceMinDamage = sourceDamageMultiplier * (1 + baseDamageFlat + bonusDamageFlat);
         let sourceMaxDamage =
-          sourceDamageMultiplier *
-          (baseDamageRatio * sourceAutoAttackMaxDamage + baseDamageFlat + armorDamageRatioFlat);
+          sourceDamageMultiplier * (baseDamageRatio * sourceAutoAttackMaxDamage + baseDamageFlat + bonusDamageFlat);
         if (Math.random() < critChance) {
           sourceMaxDamage = sourceMaxDamage * (1 + bonusCritDamage);
           sourceMinDamage = sourceMaxDamage;
@@ -1550,6 +1553,7 @@ export function mstCombatWorkerRuntime() {
         this.duration = buff.duration;
         this.multiplierForSkillHrid = buff.multiplierForSkillHrid ?? '';
         this.multiplierPerSkillLevel = buff.multiplierPerSkillLevel ?? 0;
+        this.isPerDamageDealt = Boolean(buff.isPerDamageDealt);
       }
     };
     var buff_default = Buff;
@@ -1867,6 +1871,9 @@ export function mstCombatWorkerRuntime() {
             damageOverTimeRatio: effect.damageOverTimeRatio,
             damageOverTimeDuration: effect.damageOverTimeDuration,
             armorDamageRatio: effect.armorDamageRatio + (this.level - 1) * effect.armorDamageRatioLevelBonus,
+            overallResistanceDamageRatio:
+              (effect.overallResistanceDamageRatio ?? 0) +
+              (this.level - 1) * (effect.overallResistanceDamageRatioLevelBonus ?? 0),
             hpDrainRatio: effect.hpDrainRatio,
             pierceChance: effect.pierceChance,
             blindChance: effect.blindChance,
@@ -2001,6 +2008,7 @@ export function mstCombatWorkerRuntime() {
           totalWaterResistance: 0.4,
           totalNatureResistance: 0.4,
           totalFireResistance: 0.4,
+          totalOverallResistance: 0.3,
           abilityHaste: 0,
           tenacity: 0,
           totalThreat: 100,
@@ -2237,6 +2245,13 @@ export function mstCombatWorkerRuntime() {
           this.combatDetails.totalFireResistance += boost.flatBoost;
           this.combatDetails.totalFireResistance += baseFireResistance * boost.ratioBoost;
         }
+        this.combatDetails.totalOverallResistance =
+          (this.combatDetails.totalArmor +
+            (this.combatDetails.totalWaterResistance +
+              this.combatDetails.totalNatureResistance +
+              this.combatDetails.totalFireResistance) /
+              3) /
+          2;
         let hpRegenBoosts = this.getBuffBoost('/buff_types/hp_regen');
         this.combatDetails.combatStats.hpRegenPer10 +=
           this.combatDetails.combatStats.hpRegenPer10 * hpRegenBoosts.ratioBoost;
@@ -3634,6 +3649,7 @@ export function mstCombatWorkerRuntime() {
           todoAbilities.push(new ability_default('bloom'));
         }
         for (const todoAbility of todoAbilities) {
+          source.lastAbilityDamageDealt = 0;
           for (const abilityEffect of todoAbility.abilityEffects) {
             switch (abilityEffect.effectType) {
               case '/ability_effect_types/buff':
@@ -3728,9 +3744,16 @@ export function mstCombatWorkerRuntime() {
           throw new Error('Unsupported target type for buff ability effect: ' + ability.hrid);
         }
         for (const buff of abilityEffect.buffs) {
-          source.addBuff(buff, this.simulationTime);
+          let appliedBuff = buff;
+          if (buff.isPerDamageDealt) {
+            appliedBuff = deepClone(buff);
+            const damageDealt = Math.max(0, Number(source.lastAbilityDamageDealt) || 0);
+            appliedBuff.flatBoost = (Number(appliedBuff.flatBoost) || 0) * damageDealt;
+            appliedBuff.ratioBoost = (Number(appliedBuff.ratioBoost) || 0) * damageDealt;
+          }
+          source.addBuff(appliedBuff, this.simulationTime);
           let checkBuffExpirationEvent = new checkBuffExpirationEvent_default(
-            this.simulationTime + buff.duration,
+            this.simulationTime + appliedBuff.duration,
             source
           );
           this.eventQueue.addEvent(checkBuffExpirationEvent);
@@ -3828,6 +3851,9 @@ export function mstCombatWorkerRuntime() {
               break;
             }
             let attackResult = combatUtilities_default.processAttack(source, target, abilityEffect);
+            if (attackResult.didHit) {
+              source.lastAbilityDamageDealt = (source.lastAbilityDamageDealt || 0) + attackResult.damageDone;
+            }
             if (this.zone?.isDungeon && target.isPlayer && attackResult.didHit && attackResult.damageDone > 0) {
               const log = this.generateCombatLog(source, ability.hrid, target, attackResult);
               this.addToWipeLogs(log);

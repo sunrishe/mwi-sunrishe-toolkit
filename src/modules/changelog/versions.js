@@ -3,6 +3,37 @@
 // 版本说明只写用户可感知的变化，按模块合并（同一模块的改动合并为一条），更新版本时先改 docs/changelog.md，再同步这里并补英文。
 export const CHANGELOG_VERSIONS = [
   {
+    version: '2.23.0',
+    date: '2026-12-26',
+    notes: [
+      {
+        zh: '角色名片：同步游戏新版本，装备面板显示腰带槽位；修复战斗、生活着装评分及装备分与 MWITools 不一致的问题，未装备技能不再按全部已学技能计分，资料没有公会时不再误算神龛，装备估值同步最新强化预设、当前生产茶槽、星座神殿商店代币与官方实时行情；更换装备、行动增益或任务后，评分会立即按最新的行动增益与任务加成更新。',
+        en: 'Character Card: updated for the new game version and added the belt slot to the equipment panel; fixed combat, skilling, and equipment scores differing from MWITools — unequipped abilities are no longer scored, profiles without a guild no longer count shrines, and equipment valuation now follows the latest enhancement preset, current production tea slots, Constellation Temple shop tokens, and live official market data; scores now refresh with the latest action and task buffs after changing equipment, buffs, or quests.'
+      }, {
+        zh: '市场行情：游戏内市场指导价更新后自动拉取最新数据，房屋与技能评分不再停留在旧价格；连续打开多个行情计算器时会复用刚取得的数据，避免短时间重复向游戏站点拉取行情。',
+        en: 'Market: in-game guide prices are fetched again after updates, so house and ability scores no longer keep old prices; opening several market-based calculators in quick succession reuses recently fetched data to avoid repeated requests to the game site.'
+      }, {
+        zh: '战斗升级计算器：悬浮时如果下个大等级正好是下一级，就把大等级再往下推一档；大等级封顶 200 级。',
+        en: 'Combat Upgrade Calculator: when the next big level equals the next level, move the big level one tier further; big levels are capped at level 200.'
+      }, {
+        zh: '地下城收益计算器：支持新增的第五个官方地下城「星座神殿」，批量模拟、默认列表和帮助说明同步展示全部五个地下城；通关奖励掉落与宝箱独立计算，纯净符文 T0 不掉落、T1/T2 按概率掉落，并按新版难度系数更新精炼宝箱；牛铃袋完全缺价时使用最新官方行情快照的参考价。',
+        en: 'Dungeon Profit Calculator: supports the fifth official dungeon, Constellation Temple, and shows all five dungeons in the batch simulator, default list, and help text; clear rewards such as Purity Rune are calculated independently from chests, with no drops at T0 and probability-based drops at T1/T2, while Refined Chests use the new difficulty scaling and Cowbell Bags use the latest official market snapshot value when all quotes are unavailable.'
+      }, {
+        zh: '装备提升计算器：按新版游戏的盾击伤害与护甲/抗性加成规则计算，并同步九职业 DPS 基准；新版条件触发属性不再按普通属性差展示，腰带符石槽位按数量展示，强化物品价格计算器支持新增装备。',
+        en: 'Equipment Comparison Calculator: follows the new game rules for Shield Bash damage and its armor/resistance boost, refreshes the nine-class DPS baselines, and no longer lists new conditional trigger stats as ordinary linear stat differences; belt talisman slots now display as a count, and the Enhancement Cost Calculator now covers newly added equipment.'
+      },
+      {
+        zh: '利润网同步：复制利润网数据时包含新版 Explorers 生活装备，并按新版成就条件计算成就增益。',
+        en: "Profit-site Sync: copied profit-site data now includes the new Explorer's skilling equipment and evaluates achievement buffs using the new achievement requirements."
+      }, {
+        zh: 'MWITools 购物车剪贴板导入：修复物品名与数量分行时无法导入的问题；带强化等级的物品会按对应等级加入购物车。',
+        en: 'MWITools cart clipboard import: fixed imports failing when an item name and quantity are on separate lines, and enhanced items now keep their enhancement level in the cart.'
+      }, {
+        zh: '图标：各处图标兜底路径同步新版游戏的资源文件名。',
+        en: 'Icons: fallback icon paths now match the asset file names of the new game version.'
+      }
+    ]
+  }, {
     version: '2.22.0',
     date: '2026-10-16',
     notes: [
@@ -81,7 +112,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Fixed: jumping from the ability upgrade calculator to a market item could leave the order book stuck on "Loading".'
       }
     ]
-  }, {
+  },
+  {
     version: '2.19.0',
     date: '2026-10-11',
     notes: [
@@ -99,8 +131,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'The Dungeon Profit Calculator now switches between a single map and batch mode with tabs at the top, opening on the first tab, Batch Simulation; parameters of both modes are still saved automatically.'
       }
     ]
-  },
-  {
+  }, {
     version: '2.18.0',
     date: '2026-10-01',
     notes: [
@@ -173,7 +204,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Dungeon Profit adds an "Exclude cowbell value" option (off by default): when checked, cowbells and bags of cowbells are excluded from profit and their value in the results and drop table shows as 0.'
       }
     ]
-  }, {
+  },
+  {
     version: '2.16.0',
     date: '2026-09-08',
     notes: [
@@ -191,8 +223,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'Every Toolkit dialog now shows the same icon as its menu entry, making dialogs and menu entries easy to match.'
       }
     ]
-  },
-  {
+  }, {
     version: '2.15.0',
     date: '2026-08-28',
     notes: [
@@ -243,7 +274,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Dungeon Profit improvements: the dungeon dropdown now shows D1-D4 numbers to match the in-game dungeon map, and the results area has a new "Drops" tab listing items, drop rates, expected quantities, and best-ask/best-bid prices per standard and refined chest, with details on hover; prices are calculated from market quotes before tax.'
       }
     ]
-  }, {
+  },
+  {
     version: '2.11.1',
     date: '2026-08-18',
     notes: [
@@ -255,8 +287,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'When several copies of this script are installed (e.g. the release and a local dev build), the Add to Cart button now appears consistently without the copies interfering with each other.'
       }
     ]
-  },
-  {
+  }, {
     version: '2.11.0',
     date: '2026-08-18',
     notes: [
@@ -317,7 +348,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Fixed cowbell value sometimes being calculated as 0: when a bag of cowbells has no market price it falls back to the official guide price and then to the market snapshot trade price (about 1.075M coins per bag), with cowbells at one tenth, so it no longer shows 0.'
       }
     ]
-  }, {
+  },
+  {
     version: '2.9.1',
     date: '2026-08-11',
     notes: [
@@ -326,8 +358,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'Character profile caching optimized: only the fields needed by the card are cached, greatly reducing cache size, and the oldest profiles are cleaned up when the limit is exceeded or browser storage is low.'
       }
     ]
-  },
-  {
+  }, {
     version: '2.9.0',
     date: '2026-08-05',
     notes: [
@@ -366,7 +397,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Improved dialog positioning on small screens and mobile browsers so the ability picker and Toolkit menu stay within the visible area.'
       }
     ]
-  }, {
+  },
+  {
     version: '2.7.20',
     date: '2026-08-02',
     notes: [
@@ -394,8 +426,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'Overall experience: the interface language follows the game in real time, and dialogs, mobile display, official Chinese terms, and market price directions are unified; best sell/buy prices display as 左一/右一 in Chinese, following game conventions.'
       }
     ]
-  },
-  {
+  }, {
     version: '1.2.7',
     date: '2026-05-07',
     legacy: true,
@@ -442,7 +473,8 @@ export const CHANGELOG_VERSIONS = [
         en: 'Fixed Milkonomy sync failing when no loadout had ever been configured.'
       }
     ]
-  }, {
+  },
+  {
     version: '1.0.1',
     date: '2026-04-15',
     legacy: true,
@@ -452,8 +484,7 @@ export const CHANGELOG_VERSIONS = [
         en: 'Fixed the Chinese mirror site being unusable.'
       }
     ]
-  },
-  {
+  }, {
     version: '1.0.0',
     date: '2026-04-15',
     legacy: true,

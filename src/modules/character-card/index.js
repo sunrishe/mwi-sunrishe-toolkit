@@ -1911,6 +1911,7 @@ export class CharacterCardLanguageController {
 
 export class CharacterCardLifecycle {
   constructor(deps) {
+    this.ctx = deps.ctx;
     this.state = deps.state;
     this.installStyles = deps.installStyles;
     this.entryController = deps.entryController;
@@ -1920,11 +1921,13 @@ export class CharacterCardLifecycle {
     this.getCharacterCardContentSignature = deps.getCharacterCardContentSignature;
     this.updateCharacterCardDataTime = deps.updateCharacterCardDataTime;
     this.getStandaloneCharacterCard = deps.getStandaloneCharacterCard;
+    this.refreshBuildScoreOnly = deps.refreshBuildScoreOnly;
     this.DataHub = deps.ctx.DataHub;
     this.utils = deps.ctx.utils;
     this.cardFields = new Set([
       '*', 'character', 'characterSkills', 'characterAbilities', 'characterItems',
-      'characterHouseRoomMap', 'combatUnit', 'partyInfo', 'battleUnits'
+      'characterHouseRoomMap', 'characterGuildBuffMap', 'guild', 'combatUnit', 'partyInfo',
+      'battleUnits'
     ]);
   }
 
@@ -1943,7 +1946,15 @@ export class CharacterCardLifecycle {
   }
 
   handleCharacterUpdated(event) {
-    if (!(event.detail?.fields || []).some((field) => this.cardFields.has(field))) return;
+    const fields = event.detail?.fields || [];
+    const cardChanged = fields.some((field) => this.cardFields.has(field));
+    const scoreChanged = fields.some((field) => this.ctx.buildScoreService?.isScoreInputField?.(field));
+    if (!cardChanged && !scoreChanged) return;
+    if (scoreChanged) this.ctx.buildScoreService?.invalidateScoreCache?.();
+    if (!cardChanged) {
+      this.refreshOpenBuildScores();
+      return;
+    }
     this.scheduleTeamCardRefresh();
     const activeCard = this.state.activeCard;
     const previousSignature = activeCard ? this.getCharacterCardContentSignature(activeCard.data) : '';
@@ -1966,6 +1977,17 @@ export class CharacterCardLifecycle {
     }
   }
 
+  refreshOpenBuildScores() {
+    if (!this.refreshBuildScoreOnly || typeof document === 'undefined') return;
+    const modal = document.querySelector('.mst-character-card-modal');
+    if (modal) this.refreshBuildScoreOnly(modal);
+  }
+
+  handleMarketValuesUpdated() {
+    this.ctx.buildScoreService?.invalidateScoreCache?.();
+    this.refreshOpenBuildScores();
+  }
+
   async init() {
     this.installStyles();
     await this.state.svgTool.loadSpriteSheets();
@@ -1978,8 +2000,10 @@ export class CharacterCardLifecycle {
 
     this.state.profileSharedHandler = this.handleProfileShared.bind(this);
     this.state.characterUpdatedHandler = this.handleCharacterUpdated.bind(this);
+    this.state.marketValuesUpdatedHandler = this.handleMarketValuesUpdated.bind(this);
     window.addEventListener('mst:data:profile-shared', this.state.profileSharedHandler);
     window.addEventListener('mst:data:character-updated', this.state.characterUpdatedHandler);
+    window.addEventListener('mst:market:values-updated', this.state.marketValuesUpdatedHandler);
     this.memberService.refreshStoredTeamCard();
 
     // React 会替换资料与页头节点，入口检查统一交给按帧合并的全局观察器。
@@ -2022,6 +2046,10 @@ export class CharacterCardLifecycle {
     if (this.state.characterUpdatedHandler) {
       window.removeEventListener('mst:data:character-updated', this.state.characterUpdatedHandler);
       this.state.characterUpdatedHandler = null;
+    }
+    if (this.state.marketValuesUpdatedHandler) {
+      window.removeEventListener('mst:market:values-updated', this.state.marketValuesUpdatedHandler);
+      this.state.marketValuesUpdatedHandler = null;
     }
   }
 }
@@ -2149,6 +2177,7 @@ export function createOriginalCharacterCardFeature(ctx) {
     memberService,
     CardDataAdapter,
     getCharacterCardContentSignature: rendererApi.getCharacterCardContentSignature,
+    refreshBuildScoreOnly: (modal) => layoutController.refreshBuildScoreOnly(modal),
     updateCharacterCardDataTime: rendererApi.updateCharacterCardDataTime,
     getStandaloneCharacterCard: dialogController.getStandaloneCharacterCard.bind(dialogController)
   });

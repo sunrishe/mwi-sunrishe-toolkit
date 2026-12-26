@@ -391,7 +391,7 @@ const edsMilkonomyLifecycle = {
 
 // eds-milkonomy-feature
 export class EdsMilkonomyFeature {
-  // 与 EDS 的 INCLUDE_ITEMS 完全一致；装备详情使用游戏官方 clientData。
+  // 保留 EDS 原白名单，并追加当前版本新增的纯生活装备；装备详情使用游戏官方 clientData。
   static INCLUDE_ITEM_HRIDS = EDS_INCLUDE_ITEM_HRIDS;
 
   static SKILL_TO_HOUSE_MAP = EDS_SKILL_TO_HOUSE_MAP;

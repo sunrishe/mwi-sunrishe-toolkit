@@ -6,7 +6,15 @@ export class BuildScoreService {
     this.ctx = ctx;
     this.marketService = marketService;
     this.marketPromise = null;
+    this.assetValuationMarketSnapshot = null;
     this.scoreCache = new WeakMap();
+    this.scoreCacheVersion = 0;
+    this.scoreInputFields = new Set([
+      '*', 'character', 'characterSkills', 'characterAbilities', 'characterItems',
+      'characterHouseRoomMap', 'combatUnit', 'characterGuildBuffMap', 'guild', 'mooPassActionTypeBuffsMap',
+      'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap', 'consumableActionTypeBuffsMap',
+      'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap', 'equipmentTaskActionBuffs', 'characterQuests', 'actionTypeDrinkSlotsMap'
+    ]);
     // 仅缓存与装备 HRID、市场价格无关的强化期望值，供相同强化参数的装备共用。
     this.enhancementExpectationCache = new Map();
     // v26 强化流表缓存：同一目标等级与成功加成只构建一次，供多件装备共用。
@@ -55,10 +63,18 @@ export class BuildScoreService {
     if (!cardData || typeof cardData !== 'object') return Promise.reject(new Error(i18n.t('invalidCharacterCardData')));
     const mode = Boolean(useNewBuildScore);
     const cached = this.scoreCache.get(cardData);
-    if (cached && cached.mode === mode) return cached.promise;
+    if (cached && cached.mode === mode && cached.version === this.scoreCacheVersion) return cached.promise;
     const promise = this._calculate(cardData, mode);
-    this.scoreCache.set(cardData, {mode, promise});
+    this.scoreCache.set(cardData, {mode, promise, version: this.scoreCacheVersion});
     return promise;
+  }
+
+  invalidateScoreCache() {
+    this.scoreCacheVersion += 1;
+  }
+
+  isScoreInputField(field) {
+    return this.scoreInputFields.has(field);
   }
 
   async _calculate(cardData, useNewBuildScore) {
@@ -121,18 +137,26 @@ export class BuildScoreService {
 
   // 与 MWITools createScoreResult 一致：返回战斗/生活两套分数。
   // 战斗分 = 战斗房屋 + 技能 + 战斗装备 + 战斗神龛；生活分 = 生活房屋 + 工具 + 生活装备 + 生活神龛。
+  // 评分技能只认当前已装备技能：适配器给出的显式 equippedAbilities（含空数组）优先；
+  // 缺该字段的旧数据才从 abilities 里按 slotNumber 兜底。
+  _getScoreAbilities(cardData) {
+    const allAbilities = Array.isArray(cardData?.abilities) ? cardData.abilities : [];
+    if (Array.isArray(cardData?.equippedAbilities)) return cardData.equippedAbilities;
+    const slotted = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
+    return slotted.length ? slotted : allAbilities;
+  }
+
   _calculateNew(cardData, clientData, equipmentHidden) {
     // 获取成本链上下文：单次评分内共享结果缓存并做循环检测，与 MWITools 的 context 语义一致。
     const valuationContext = {cache: new Map(), visited: new Set()};
     const houseScores = this._calculateHouseScores(cardData, clientData);
-    // 公会神龛分（MWITools v26.4.14 起计入）：战斗/生活各自有效时累加，不可估值组不计入。
+    // 公会神龛分（MWITools v26.4.14 起计入）：按个人增益等级累加，不可估值组不计入。
     const shrineScores = this._v26GuildShrineScores(cardData, clientData, valuationContext);
-    const allAbilities = cardData.abilities || [];
-    const equippedAbilities = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
+    // MWITools 自身名片读取 combatUnit.combatAbilities，资料名片读取 equippedAbilities；
+    // 两者都只包含当前已装备技能。适配器提供显式字段后不得再回退到全部已学技能。
+    const scoreAbilities = this._getScoreAbilities(cardData);
     // 装备隐藏时与 v26 一致：技能分与装备分都归零，房屋与神龛仍计入。
-    const abilityScore = equipmentHidden
-      ? 0
-      : this._calculateNewAbilityScore(equippedAbilities.length ? equippedAbilities : allAbilities, clientData);
+    const abilityScore = equipmentHidden ? 0 : this._calculateNewAbilityScore(scoreAbilities, clientData);
     const gearScores = equipmentHidden
       ? {combatEquipment: 0, skillingTools: 0, skillingEquipment: 0}
       : this._calculateGearScores(cardData, clientData, valuationContext);

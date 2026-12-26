@@ -76,6 +76,15 @@ const characterCardWsDataAdapter = {
       level: ability.level || 0,
       slotNumber: ability.slotNumber || 0
     }));
+    // MWITools 自身名片评分读取 combatUnit.combatAbilities，该数组只包含当前已装备技能；
+    // characterAbilities 仍保留给技能选择面板，不能混作评分输入。
+    const equippedAbilities = (parsedData.combatUnit?.combatAbilities || []).map((ability) => ({
+      abilityHrid: ability.abilityHrid,
+      level: ability.level || 0,
+      slotNumber: ability.slotNumber || 0
+    }));
+    const characterGuildBuffMap = parsedData.characterGuildBuffMap || {};
+    const guildId = parsedData.guild?.id ?? parsedData.guildId;
     return {
       player: {
         name: parsedData.character?.name || parsedData.characterName || parsedData.name || i18n.t('characterFallback'),
@@ -89,11 +98,15 @@ const characterCardWsDataAdapter = {
         ...getCharacterCardCombatLevels(characterSkills, this)
       },
       abilities,
+      equippedAbilities,
       characterSkills,
       houseRooms: parsedData.characterHouseRoomMap || {},
       characterHouseRoomMap: parsedData.characterHouseRoomMap || {},
-      characterGuildBuffMap: parsedData.characterGuildBuffMap || {},
-      // 公会建筑等级（含神龛等级），用于着装评分按游戏规则取增益生效等级较小值。
+      characterGuildBuffMap,
+      guildId,
+      // MWITools 自身评分仅在公会数据已加载，或存在个人公会增益等级时计算神龛。
+      shrineAvailable: Boolean(guildId || Object.keys(characterGuildBuffMap).length),
+      // 公会建筑等级（含神龛等级），供战斗模拟等按官方生效等级计算。
       guildBuildingLevelMap: parsedData.guildBuildingLevelMap || {},
       dataTimestamp: DataHub.characterData.updatedAt || Date.now()
     };
@@ -122,11 +135,13 @@ const characterCardProfileDataAdapter = {
         skillHrid: skill.skillHrid,
         level: skill.level
       }));
-      const abilities = (profile?.equippedAbilities || []).map((ability) => ({
+      const equippedAbilities = (profile?.equippedAbilities || []).map((ability) => ({
         abilityHrid: ability?.abilityHrid || '',
         level: ability?.level || 1,
         slotNumber: ability?.slotNumber || 0
       }));
+      const guildBuffLevelMap = profile?.guildBuffLevelMap;
+      const guildId = profile?.guildId;
       const houseMapRaw = profile?.characterHouseRoomMap || {};
       const houseRooms = {};
       try {
@@ -155,12 +170,16 @@ const characterCardProfileDataAdapter = {
           combatLevel: profile?.combatLevel,
           ...getCharacterCardCombatLevels(characterSkills, this)
         },
-        abilities,
+        abilities: equippedAbilities,
+        equippedAbilities,
         characterSkills,
         houseRooms,
         characterHouseRoomMap: houseMapRaw,
-        characterGuildBuffMap: profile?.guildBuffLevelMap || profile?.characterGuildBuffMap || {},
-        hideWearableItems: Boolean(profile?.hideWearableItems),
+        characterGuildBuffMap: guildBuffLevelMap || profile?.characterGuildBuffMap || {},
+        guildId,
+        // 与 MWITools getBuildScoreByProfile 一致：资料名片必须有 guildId 才计算神龛。
+        shrineAvailable: Boolean(guildId && guildBuffLevelMap && typeof guildBuffLevelMap === 'object'),
+        hideWearableItems: profile?.hideWearableItems === true,
         dataTimestamp: Number(profileStoredObj.timestamp || 0)
       };
     } catch (e) {
@@ -175,7 +194,7 @@ const characterCardProfileDataAdapter = {
     const battleUnit = DataHub.getBattleUnit(characterID);
     if (!sharableCharacter && !battleUnit) return null;
     const details = battleUnit?.combatDetails;
-    const abilities = Array.isArray(battleUnit?.combatAbilities) ? battleUnit.combatAbilities : [];
+    const equippedAbilities = Array.isArray(battleUnit?.combatAbilities) ? battleUnit.combatAbilities : [];
     return {
       player: {
         name: sharableCharacter?.name || battleUnit?.character?.name || battleUnit?.name || i18n.t('characterFallback'),
@@ -185,10 +204,12 @@ const characterCardProfileDataAdapter = {
         gameMode: sharableCharacter?.gameMode || '',
         combatLevel: details?.combatLevel
       },
-      abilities,
+      abilities: equippedAbilities,
+      equippedAbilities,
       characterSkills: [],
       houseRooms: {},
       characterHouseRoomMap: {},
+      shrineAvailable: false,
       identityAvailable: Boolean(sharableCharacter),
       limitedProfile: true,
       dataAvailability: {
@@ -233,8 +254,10 @@ const characterCardProfileDataAdapter = {
       }
     }
     const abilities = profileData.abilities?.length ? profileData.abilities : memoryData.abilities;
+    // 资料名片的评分输入必须保持资料里的 equippedAbilities；内存数据只用于补齐显示字段。
+    const equippedAbilities = profileData.equippedAbilities || [];
     if (!profileData.abilities?.length && memoryData.abilities?.length) usedMemoryData = true;
-    const merged = {...profileData, player, abilities};
+    const merged = {...profileData, player, abilities, equippedAbilities};
     if (usedMemoryData && !merged.dataTimestamp) merged.dataTimestamp = Number(memoryData.dataTimestamp || 0);
     return merged;
   }
@@ -314,7 +337,10 @@ const characterCardLoadoutDataAdapter = {
     data.player.equipment = equipment;
     data.player.characterItems = equipment;
     // 战斗配装使用配装中的技能；生活配装没有技能配置，保留角色当前已配置技能。
-    if (loadout.actionTypeHrid === '/action_types/combat') data.abilities = abilities;
+    if (loadout.actionTypeHrid === '/action_types/combat') {
+      data.abilities = abilities;
+      data.equippedAbilities = abilities;
+    }
     data.dataTimestamp = DataHub.characterData.updatedAt || Date.now();
     return data;
   }

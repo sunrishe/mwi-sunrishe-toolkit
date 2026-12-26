@@ -85,12 +85,12 @@ export function createGameUiAdapter() {
 export function createSpriteService() {
   const SpriteService = {
     defaults: {
-      items: '/static/media/items_sprite.f58c9476.svg',
+      items: '/static/media/items_sprite.98a5518f.svg',
       skills: '/static/media/skills_sprite.3bb4d936.svg',
       abilities: '/static/media/abilities_sprite.fdd1b4de.svg',
-      actions: '/static/media/actions_sprite.e6388cbc.svg',
-      misc: '/static/media/misc_sprite.02869244.svg',
-      chatIcons: '/static/media/chat_icons_sprite.5a021815.svg'
+      actions: '/static/media/actions_sprite.cfc3a843.svg',
+      misc: '/static/media/misc_sprite.f194f31e.svg',
+      chatIcons: '/static/media/chat_icons_sprite.9c561469.svg'
     },
     markers: {
       items: 'items_sprite',
@@ -892,7 +892,7 @@ export function createMarketMateBridge(ctx) {
     attempts: 0,
 
     getApi() {
-      // 市场伴侣已整合进 MWITools，通过 window.MWITools.shopping 提供购物车 API。
+      // 购物车由 MWITools 通过 window.MWITools.shopping 提供公开 API。
       const api = pageWindow.MWITools?.shopping;
       return api && typeof api.addToCart === 'function' ? api : null;
     },

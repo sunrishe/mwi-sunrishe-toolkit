@@ -9,6 +9,9 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..');
 const packageManifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const changelogSource = fs.readFileSync(path.join(root, 'docs', 'changelog.md'), 'utf8');
+const usageSource = fs.readFileSync(path.join(root, 'docs', 'usage.md'), 'utf8');
+const commonMessagesSource = fs.readFileSync(path.join(root, 'src', 'common', 'messages.js'), 'utf8');
+const changelogVersionsSource = fs.readFileSync(path.join(root, 'src', 'modules', 'changelog', 'versions.js'), 'utf8');
 
 // 版本条目标题形如 `## v2.18.0（2026-10-01）`；EDS 历史版本为三级标题，日期可选。
 const VERSION_HEADING_PATTERN = /^#{2,3} (v\d+\.\d+\.\d+)(?:\s*[（(](\d{4}-\d{2}-\d{2})[）)])?\s*$/gm;
@@ -38,4 +41,13 @@ test('changelog.md 更新日志版本条目都带发布日期', () => {
     if (NO_DATE_VERSIONS.has(entry.version)) return;
     assert.match(entry.date, /^\d{4}-\d{2}-\d{2}$/, `${entry.version} 缺少发布日期`);
   });
+});
+
+test('购物车文案统一指向 MWITools，不再要求市场伴侣', () => {
+  assert.doesNotMatch(usageSource, /市场伴侣|Market Mate/);
+  assert.match(usageSource, /## MWITools 购物车剪贴板导入/);
+  assert.match(usageSource, /## MWITools Cart Clipboard Import/);
+  assert.doesNotMatch(commonMessagesSource, /MWI (?:市场伴侣|Market Mate)/);
+  assert.match(changelogSource, /MWITools 购物车剪贴板导入/);
+  assert.match(changelogVersionsSource, /MWITools cart clipboard import/);
 });

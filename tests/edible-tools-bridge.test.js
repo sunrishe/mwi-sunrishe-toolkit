@@ -15,6 +15,7 @@ const {readSourceFile} = require('./helpers/source.js');
 const BRIDGE_PATH = path.resolve(__dirname, '..', 'integrations', 'edible-tools', 'edible-tools-market-bridge.js');
 const bridgeSource = fs.readFileSync(BRIDGE_PATH, 'utf8');
 const bridgeReadme = readSourceFile('integrations', 'edible-tools', 'README.md');
+const edibleToolsSource = readSourceFile('references', 'legacy-scripts', '食用工具', '[银河奶牛]食用工具_v0.515.js');
 
 const NOW = Date.parse('2026-10-02T02:00:00.000Z');
 
@@ -500,4 +501,20 @@ test('食用工具桥接：按钮注入锚点与文件约定', () => {
   assert.match(bridgeReadme, /紧凑单行/);
   // README 与脚本口径一致：条目结构保持食用工具自身，不写 mst* 自定义字段。
   assert.doesNotMatch(bridgeReadme, /mstEnvironment|mstKind|mstInferredTime/);
+});
+
+test('食用工具桥接：v0.515 仍满足市场数据与界面兼容约定', () => {
+  assert.match(edibleToolsSource, /@version\s+0\.515/);
+  assert.match(edibleToolsSource, /GM_getValue\('market_list', '\[\]'\)/);
+  assert.match(edibleToolsSource, /GM_setValue\('market_list', JSON\.stringify\(market_list\)\)/);
+  assert.match(edibleToolsSource, /if \(obj && obj\.type === "init_character_data"\)[\s\S]*?update_market_list\(obj\)/);
+  assert.match(edibleToolsSource, /obj && obj\.type === "market_listings_updated"[\s\S]*?update_market_list\(obj\)/);
+  assert.match(
+    edibleToolsSource,
+    /market_list\[existingOrderIndex\] = newOrder;[\s\S]*?market_list\.push\(newOrder\);[\s\S]*?newOrder\.lastUpdated = new Date\(\)\.toISOString\(\);/
+  );
+  assert.match(edibleToolsSource, /id="showMarketDataPage"/);
+  assert.match(edibleToolsSource, /id="deleteOldDataBtn"/);
+  assert.match(edibleToolsSource, /id="deleteSpecificStatusDataBtn"/);
+  assert.match(edibleToolsSource, /localStorage\.getItem\("i18nextLng"\)/);
 });

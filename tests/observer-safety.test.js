@@ -348,7 +348,7 @@ test('名片入口复用公共观察器，不再创建独立的全页面观察�
   assert.doesNotMatch(cardSource, /new MutationObserver/);
 });
 
-test('市场伴侣剪贴板导入只按 MST 按钮自身去重', () => {
+test('MWITools 购物车剪贴板导入只按 MST 按钮自身去重', () => {
   const uiSource = readSourceFile('src', 'common', 'ui.js');
   const start = uiSource.search(/^\s*(?:export\s+)?class ClipboardCartImportFeature/m);
   assert.ok(start >= 0, '找不到剪贴板导入功能');

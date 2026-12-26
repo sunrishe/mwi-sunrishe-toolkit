@@ -38,6 +38,17 @@ const clientData = JSON.parse(
 const characterData = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '..', 'references', 'game-data', 'init_character_data.json'), 'utf8')
 );
+const gameSourceRoot = path.resolve(__dirname, '..', 'references', 'game-source');
+const latestGameSourceDir = fs
+  .readdirSync(gameSourceRoot, {withFileTypes: true})
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => path.join(gameSourceRoot, entry.name))
+  .sort()
+  .at(-1);
+const officialMarketplace = JSON.parse(
+  fs.readFileSync(path.join(latestGameSourceDir, 'game_data', 'marketplace.json'), 'utf8')
+);
+const officialCowbellFallback = Number(officialMarketplace.marketData?.['/items/bag_of_10_cowbells']?.['0']?.p);
 
 // 地下城收益测试直接加载官方样例数据，保证计算规则和文档描述能一起回归。
 function loadService(activeClientData = clientData, activeCharacterData = characterData) {
@@ -91,14 +102,14 @@ function getPirateReward(itemSuffix) {
   return rewards.find((reward) => reward.itemHrid.endsWith(itemSuffix));
 }
 
-test('读取四个官方地下城并按难度计算精炼宝箱概率', () => {
+test('读取全部官方地下城并按难度计算精炼宝箱概率', () => {
   const Service = loadService();
   const service = new Service(createMarketService());
   const refinement = getPirateReward('pirate_refinement_chest');
 
-  assert.equal(service.getDungeons().length, 4);
+  assert.equal(service.getDungeons().length, 5);
   assert.equal(service.getExpectedCount(refinement, 0), 0);
-  assert.equal(service.getExpectedCount(refinement, 1), 0.33);
+  assert.equal(service.getExpectedCount(refinement, 1), 0.36);
   assert.equal(service.getExpectedCount(refinement, 2), 1);
 });
 
@@ -111,7 +122,8 @@ test('地下城名称在官方语言资源缺失时使用内置中英文兜底',
     dungeonNameChimericalDen: {zh: '奇幻洞穴', en: 'Chimerical Den'},
     dungeonNameSinisterCircus: {zh: '阴森马戏团', en: 'Sinister Circus'},
     dungeonNameEnchantedFortress: {zh: '秘法要塞', en: 'Enchanted Fortress'},
-    dungeonNamePirateCove: {zh: '海盗基地', en: 'Pirate Cove'}
+    dungeonNamePirateCove: {zh: '海盗基地', en: 'Pirate Cove'},
+    dungeonNameConstellationTemple: {zh: '星座神殿', en: 'Constellation Temple'}
   };
   const action = clientData.actionDetailMap['/actions/combat/pirate_cove'];
   Feature.configure({
@@ -135,6 +147,8 @@ test('地下城名称在官方语言资源缺失时使用内置中英文兜底',
   });
 
   assert.equal(Feature.stateController.getDungeonName({}, action), '海盗基地');
+  const temple = clientData.actionDetailMap['/actions/combat/constellation_temple'];
+  assert.equal(Feature.stateController.getDungeonName({}, temple), '星座神殿');
 });
 
 test('不可交易牛铃和披风沿用康康运气的可交易替代物估值', () => {
@@ -157,11 +171,11 @@ test('不可交易牛铃和披风沿用康康运气的可交易替代物估值',
   assert.equal(service.getDirectPrice('/items/enchanted_cloak', 'bid'), 4000);
 });
 
-test('四个地下城使用相同的 T0-T2 固定宝箱期望', () => {
+test('所有官方地下城使用相同的 T0-T2 固定宝箱期望', () => {
   const Service = loadService();
   const service = new Service(createMarketService(createCompleteMarketData()));
   const expectedRefinement = [
-    0, 1.295 * 0.33, 1.295
+    0, 1.295 * 0.36, 1.295
   ];
 
   service.getDungeons().forEach((dungeon) => {
@@ -186,7 +200,7 @@ test('每日轮次和 T0-T2 宝箱期望计算保留完整精度', () => {
   assert.equal(t0.clears, 1440 / 14);
   assert.equal(t0.normalQuantity, 133.2);
   assert.equal(t0.refinementQuantity, 0);
-  assert.ok(Math.abs(t1.refinementQuantity - 43.956) < 1e-12);
+  assert.ok(Math.abs(t1.refinementQuantity - 47.952) < 1e-12);
   assert.equal(t2.refinementQuantity, 133.2);
   assert.equal(t2.ticketQuantity, t2.normalQuantity);
 });
@@ -206,14 +220,152 @@ test('地下城奖励概率只按官方难度固定且不受 Combat Drop Rate �
   const Service = loadService();
   const service = new Service(createMarketService(createCompleteMarketData()));
   const refinement = getPirateReward('pirate_refinement_chest');
+  const purityRune = getPirateReward('purity_rune');
   const input = {actionHrid: '/actions/combat/pirate_cove', difficultyTier: 1, clearMinutes: 14};
   const result = service.calculate(input);
   const legacyRateInput = service.calculate({...input, dropRate: 1});
 
-  assert.equal(service.getDropRate(refinement, 1), 0.33);
+  assert.equal(service.getDropRate(refinement, 1), 0.36);
   assert.equal(service.getDropRate(refinement, 2), 1);
+  // 新版难度倍率为 1 + 20% × 难度：T1 为 1.2、T2 为 1.4，别再用旧版 10%。
+  assert.ok(Math.abs(service.getDropRate(purityRune, 1) - 0.0288) < 1e-12);
+  assert.ok(Math.abs(service.getDropRate(purityRune, 2) - 0.0784) < 1e-12);
   assert.equal(legacyRateInput.normalQuantity, result.normalQuantity);
   assert.equal(legacyRateInput.refinementQuantity, result.refinementQuantity);
+});
+
+test('纯净符文是独立通关奖励：T0 不掉落，T1/T2 按生效概率掉落且不随宝箱数量或队伍人数缩放', () => {
+  const Service = loadService();
+  const service = new Service(createMarketService(createCompleteMarketData(100, 80)));
+  const input = {actionHrid: '/actions/combat/pirate_cove', clearMinutes: 1440};
+
+  const t0 = service.calculate({...input, difficultyTier: 0, partySize: 1});
+  const t1Party1 = service.calculate({...input, difficultyTier: 1, partySize: 1});
+  const t1Party5 = service.calculate({...input, difficultyTier: 1, partySize: 5});
+  const t2 = service.calculate({...input, difficultyTier: 2, partySize: 5});
+  const purityRune = getPirateReward('purity_rune');
+
+  assert.equal(t0.directRewards.length, 0);
+  assert.equal(t0.directRewardQuantity, 0);
+  assert.equal(t0.dropTable.directRewardsCount, 0);
+  assert.equal(
+    t0.dropTable.rows.some((row) => row.itemHrid === '/items/purity_rune'),
+    false
+  );
+  assert.equal(t1Party1.directRewards.length, 1);
+  assert.equal(t1Party1.directRewards[0].itemHrid, '/items/purity_rune');
+  assert.ok(Math.abs(t1Party1.directRewards[0].dropRate - 0.0288) < 1e-12);
+  assert.ok(Math.abs(t1Party1.directRewards[0].quantity - 0.0288) < 1e-12);
+  assert.ok(Math.abs(t2.directRewards[0].dropRate - 0.0784) < 1e-12);
+  assert.ok(Math.abs(t2.directRewards[0].quantity - 0.0784) < 1e-12);
+  // 组队人数只改变宝箱数量，不改变通关奖励的独立掉落概率与数量。
+  assert.ok(t1Party1.normalQuantity > t1Party5.normalQuantity);
+  assert.ok(Math.abs(t1Party1.directRewardQuantity - t1Party5.directRewardQuantity) < 1e-12);
+  assert.equal(service.getDropRate(purityRune, 0), 0);
+  // 直接掉落行单独归类，期望数量只按每日轮次 × 掉率计算。
+  const directRow = t1Party5.dropTable.rows.find((row) => row.itemHrid === '/items/purity_rune');
+  assert.equal(directRow.chestType, 'direct');
+  assert.equal(directRow.dropRate, t1Party5.directRewards[0].dropRate);
+  assert.ok(Math.abs(directRow.quantity - (1440 / 1440) * 0.0288) < 1e-12);
+  assert.ok(Math.abs(directRow.askValue - 0.0288 * 100) < 1e-12);
+  assert.ok(Math.abs(directRow.bidValue - 0.0288 * 80) < 1e-12);
+});
+
+test('全部官方地下城的纯净符文在 T1、T2 均有正掉率，T0 为 0', () => {
+  const Service = loadService();
+  const service = new Service(createMarketService(createCompleteMarketData()));
+
+  service.getDungeons().forEach((dungeon) => {
+    const reward = dungeon.combatZoneInfo.dungeonInfo.rewardDropTable.find(
+      (drop) => drop.itemHrid === '/items/purity_rune'
+    );
+    assert.ok(reward, `${dungeon.name} 缺少纯净符文奖励`);
+    assert.equal(service.getDropRate(reward, 0), 0);
+    assert.ok(service.getDropRate(reward, 1) > 0);
+    assert.ok(service.getDropRate(reward, 2) > service.getDropRate(reward, 1));
+    [
+      1, 2
+    ].forEach((difficultyTier) => {
+      const result = service.calculate({
+        actionHrid: dungeon.hrid,
+        difficultyTier,
+        partySize: 5,
+        clearMinutes: 1440
+      });
+      assert.equal(result.directRewards.length, 1);
+      assert.ok(Math.abs(result.directRewards[0].quantity - service.getExpectedCount(reward, difficultyTier)) < 1e-12);
+    });
+  });
+});
+
+test('通关奖励收益与宝箱产出分开计入总产出和每日期望收益', () => {
+  const Service = loadService();
+  const marketData = createCompleteMarketData(100, 80);
+  const service = new Service({
+    marketData: marketData,
+    getMarketRow: (hrid, level = 0) => marketData?.[hrid]?.[String(level)] || null,
+    getMarketValue: () => 0
+  });
+  const input = {actionHrid: '/actions/combat/pirate_cove', difficultyTier: 1, clearMinutes: 14};
+  const result = service.calculate(input);
+
+  assert.ok(Math.abs(result.directRewardQuantity - (1440 / 14) * 0.0288) < 1e-12);
+  assert.ok(
+    Math.abs(
+      result.totalRevenueConservative -
+        (result.normalRevenueConservative +
+          result.refinementRevenueConservative +
+          result.directRewardRevenueConservative)
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(
+      result.totalRevenueOptimistic -
+        (result.normalRevenueOptimistic + result.refinementRevenueOptimistic + result.directRewardRevenueOptimistic)
+    ) < 1e-9
+  );
+  [
+    'materials', 'market'
+  ].forEach((mode) => {
+    const scenario = result.costScenarios[mode];
+    assert.ok(
+      Math.abs(
+        scenario.profitConservative -
+          (scenario.normalChestUnitProfitConservative * result.normalQuantity +
+            scenario.refinementChestUnitProfitConservative * result.refinementQuantity +
+            result.directRewardRevenueConservative)
+      ) < 1e-9
+    );
+    assert.ok(
+      Math.abs(
+        scenario.profitOptimistic -
+          (scenario.normalChestUnitProfitOptimistic * result.normalQuantity +
+            scenario.refinementChestUnitProfitOptimistic * result.refinementQuantity +
+            result.directRewardRevenueOptimistic)
+      ) < 1e-9
+    );
+  });
+
+  // 去掉纯净符文后，每日期望收益只应减少这批独立通关掉落对应的收入。
+  const withoutDirectClientData = structuredClone(clientData);
+  const pirateDungeon = withoutDirectClientData.actionDetailMap['/actions/combat/pirate_cove'];
+  pirateDungeon.combatZoneInfo.dungeonInfo.rewardDropTable =
+    pirateDungeon.combatZoneInfo.dungeonInfo.rewardDropTable.filter((drop) => drop.itemHrid !== '/items/purity_rune');
+  const ServiceWithoutDirect = loadService(withoutDirectClientData, characterData);
+  const serviceWithoutDirect = new ServiceWithoutDirect({
+    marketData,
+    getMarketRow: (hrid, level = 0) => marketData?.[hrid]?.[String(level)] || null,
+    getMarketValue: () => 0
+  });
+  const withoutDirect = serviceWithoutDirect.calculate(input);
+  assert.equal(withoutDirect.directRewards.length, 0);
+  assert.ok(
+    Math.abs(
+      result.costScenarios.market.profitConservative -
+        withoutDirect.costScenarios.market.profitConservative -
+        result.directRewardRevenueConservative
+    ) < 1e-9
+  );
 });
 
 test('掉落期望使用官方掉率和数量区间平均值', () => {
@@ -450,11 +602,12 @@ test('牛铃袋市场完全缺价时牛铃按兜底价估值且不报缺价', ()
     ]
   ]);
   const result = service.valueExpectedDrops(drops, service.getTokenValues(true), true, missing);
+  const expectedBagPriceAfterTax = Math.floor(officialCowbellFallback * 0.82);
 
-  assert.equal(result.askTotal, 88163.6);
-  assert.equal(result.bidTotal, 88163.6);
+  assert.equal(result.askTotal, expectedBagPriceAfterTax / 10);
+  assert.equal(result.bidTotal, expectedBagPriceAfterTax / 10);
   assert.equal(missing.has('/items/cowbell'), false);
-  assert.equal(service.getDirectPrice('/items/bag_of_10_cowbells', 'ask', true), 881636);
+  assert.equal(service.getDirectPrice('/items/bag_of_10_cowbells', 'ask', true), expectedBagPriceAfterTax);
 });
 
 test('牛铃袋市场缺价时不再使用官方市场价值，直接按固定参考价兜底', () => {
@@ -473,11 +626,12 @@ test('牛铃袋市场缺价时不再使用官方市场价值，直接按固定�
   ]);
   const result = service.valueExpectedDrops(drops, service.getTokenValues(true), true, missing);
 
-  // 官方市场价值不再参与兜底，牛铃袋按固定参考价 1,075,167 折算（×0.82 后 ÷10）。
-  assert.equal(result.askTotal, 88163.6);
-  assert.equal(result.bidTotal, 88163.6);
+  // 官方市场价值不再参与兜底，牛铃袋按当前游戏源码快照最近成交价折算（×0.82 后 ÷10）。
+  const expectedBagPriceAfterTax = Math.floor(officialCowbellFallback * 0.82);
+  assert.equal(result.askTotal, expectedBagPriceAfterTax / 10);
+  assert.equal(result.bidTotal, expectedBagPriceAfterTax / 10);
   assert.equal(missing.has('/items/cowbell'), false);
-  assert.equal(service.getDirectPrice('/items/bag_of_10_cowbells', 'ask', true), 881636);
+  assert.equal(service.getDirectPrice('/items/bag_of_10_cowbells', 'ask', true), expectedBagPriceAfterTax);
 });
 
 test('牛铃袋挂单存在时优先使用挂单价，与官方市场价值无关', () => {
@@ -669,12 +823,13 @@ test('掉落表固定按税前报价展示，宝箱行按展开内容估值不�
   assert.equal(result.dropTable.bidTotal, untaxedResult.dropTable.bidTotal);
 });
 
-test('掉落表按普通/精炼宝箱分节展示，精炼宝箱只产出精炼碎片且掉率为官方掉率', () => {
+test('掉落表按普通/精炼宝箱与通关奖励分节展示，精炼宝箱只产出精炼碎片且掉率为官方掉率', () => {
   const Service = loadService();
   const service = new Service(createMarketService(createCompleteMarketData()));
   const result = service.calculate({actionHrid: '/actions/combat/pirate_cove', difficultyTier: 2, clearMinutes: 1440});
   const essenceRows = result.dropTable.rows.filter((row) => row.itemHrid === '/items/pirate_essence');
   const shardRows = result.dropTable.rows.filter((row) => row.itemHrid === '/items/pirate_refinement_shard');
+  const directRows = result.dropTable.rows.filter((row) => row.chestType === 'direct');
 
   assert.equal(result.normalQuantity, 1.295);
   assert.equal(result.refinementQuantity, 1.295);
@@ -695,9 +850,14 @@ test('掉落表按普通/精炼宝箱分节展示，精炼宝箱只产出精炼�
   assert.ok(Math.abs(shardRows[1].quantity - 0.485625) < 1e-12);
   // 期望数量 = 每日精炼宝箱数量 × 掉率 × 平均掉落数量。
   assert.ok(Math.abs(shardRows[0].quantity - 1.295 * 1 * ((1 + 2) / 2)) < 1e-12);
-  // 所有行都标记宝箱来源，合计等于各行折算价值之和。
+  // 纯净符文是独立的通关概率掉落，不并入普通或精炼宝箱掉落列表。
+  assert.equal(directRows.length, 1);
+  assert.equal(directRows[0].itemHrid, '/items/purity_rune');
+  assert.ok(Math.abs(directRows[0].dropRate - 0.0784) < 1e-12);
+  assert.ok(Math.abs(directRows[0].quantity - 0.0784) < 1e-12);
+  // 所有行都有明确来源，合计等于各行折算价值之和。
   result.dropTable.rows.forEach((row) => {
-    assert.ok(row.chestType === 'normal' || row.chestType === 'refinement');
+    assert.ok(row.chestType === 'normal' || row.chestType === 'refinement' || row.chestType === 'direct');
   });
   assert.equal(
     result.dropTable.askTotal,
@@ -707,7 +867,7 @@ test('掉落表按普通/精炼宝箱分节展示，精炼宝箱只产出精炼�
     result.dropTable.bidTotal,
     result.dropTable.rows.reduce((sum, row) => sum + row.bidValue, 0)
   );
-  // 两种宝箱并存时各节小计等于本小节各行折算价值之和。
+  // 三类来源各节小计等于本小节各行折算价值之和。
   assert.equal(
     result.dropTable.normalAskSubtotal,
     result.dropTable.rows.filter((row) => row.chestType === 'normal').reduce((sum, row) => sum + row.askValue, 0)
@@ -724,8 +884,22 @@ test('掉落表按普通/精炼宝箱分节展示，精炼宝箱只产出精炼�
     result.dropTable.refinementBidSubtotal,
     result.dropTable.rows.filter((row) => row.chestType === 'refinement').reduce((sum, row) => sum + row.bidValue, 0)
   );
-  assert.equal(result.dropTable.normalAskSubtotal + result.dropTable.refinementAskSubtotal, result.dropTable.askTotal);
-  assert.equal(result.dropTable.normalBidSubtotal + result.dropTable.refinementBidSubtotal, result.dropTable.bidTotal);
+  assert.equal(
+    result.dropTable.directAskSubtotal,
+    result.dropTable.rows.filter((row) => row.chestType === 'direct').reduce((sum, row) => sum + row.askValue, 0)
+  );
+  assert.equal(
+    result.dropTable.directBidSubtotal,
+    result.dropTable.rows.filter((row) => row.chestType === 'direct').reduce((sum, row) => sum + row.bidValue, 0)
+  );
+  assert.equal(
+    result.dropTable.normalAskSubtotal + result.dropTable.refinementAskSubtotal + result.dropTable.directAskSubtotal,
+    result.dropTable.askTotal
+  );
+  assert.equal(
+    result.dropTable.normalBidSubtotal + result.dropTable.refinementBidSubtotal + result.dropTable.directBidSubtotal,
+    result.dropTable.bidTotal
+  );
 });
 
 test('地下城结果区按 tab 切换收益结果与掉落物表格', () => {
@@ -749,8 +923,12 @@ test('地下城结果区按 tab 切换收益结果与掉落物表格', () => {
   // 掉落物表按官方宝箱直接掉落条目分节展示，普通/精炼宝箱各一小节。
   assert.match(dungeonFeatureSource, /normalChestLoot/);
   assert.match(dungeonFeatureSource, /refinementChestLoot/);
+  assert.match(dungeonFeatureSource, /directDungeonLoot/);
+  assert.match(dungeonFeatureSource, /directExpectedQuantityFormula/);
+  assert.match(dungeonFeatureSource, /directRewardDailyOutput/);
   assert.match(dungeonFeatureSource, /chestType === 'normal'/);
   assert.match(dungeonFeatureSource, /chestType === 'refinement'/);
+  assert.match(dungeonFeatureSource, /chestType === 'direct'/);
   assert.match(dungeonFeatureSource, /mst-dungeon-row-section/);
   // uhtml 不支持嵌套数组插值：小节标题行与行数组必须展开为同一扁平数组，否则运行时渲染抛错。
   assert.match(
@@ -773,8 +951,11 @@ test('地下城结果区按 tab 切换收益结果与掉落物表格', () => {
   assert.match(dungeonMessagesSource, /expectedQuantity: \{zh: '期望数量', en: 'Expected Quantity'\}/);
   assert.match(dungeonMessagesSource, /normalChestLoot: \{zh: '普通宝箱掉落物', en: 'Normal Chest Drops'\}/);
   assert.match(dungeonMessagesSource, /refinementChestLoot: \{zh: '精炼宝箱掉落物', en: 'Refined Chest Drops'\}/);
+  assert.match(dungeonMessagesSource, /directDungeonLoot: \{zh: '通关奖励掉落物', en: 'Clear Reward Drops'\}/);
+  assert.match(dungeonMessagesSource, /directDropsPerDay: \{zh: '每日 \{0\} 次，与宝箱独立'/);
   assert.match(dungeonMessagesSource, /chestDropsPerDay: \{zh: '\{0\} 个\/天', en: '\{0\} per day'\}/);
   assert.match(dungeonMessagesSource, /expectedQuantityFormula:/);
+  assert.match(dungeonMessagesSource, /directExpectedQuantityFormula:/);
   assert.match(dungeonMessagesSource, /expectedQuantityResult:/);
   // 掉落表样式与结果表分开定义，tab 与容器显式隐藏。
   assert.match(integratedCssSource, /\.mst-dungeon-loot-table\s*\{[^}]*min-width:\s*36rem/s);
@@ -803,8 +984,15 @@ test('地下城结果区按 tab 切换收益结果与掉落物表格', () => {
   assert.match(dungeonCalculatorSource, /expandChestItems/);
   assert.match(dungeonCalculatorSource, /normalEntryTriggers/);
   assert.match(dungeonCalculatorSource, /refinementEntryTriggers/);
+  assert.match(dungeonCalculatorSource, /directRewardDefinitions/);
+  assert.match(dungeonCalculatorSource, /directRewardOutput/);
+  assert.match(dungeonCalculatorSource, /directRewardQuantity/);
   assert.match(dungeonCalculatorSource, /normalAskSubtotal/);
   assert.match(dungeonCalculatorSource, /refinementBidSubtotal/);
+  assert.match(dungeonCalculatorSource, /directAskSubtotal/);
+  assert.match(dungeonCalculatorSource, /directBidSubtotal/);
+  assert.match(dungeonMessagesSource, /不与宝箱数量、队伍人数或开箱钥匙挂钩/);
+  assert.match(dungeonMessagesSource, /independently from daily runs and their effective drop rates/);
   // 各节标题行右侧始终展示该节价值小计，不带额外文本；小计与合计都不含数量列。
   assert.match(dungeonFeatureSource, /mst-dungeon-row-subtotal/);
   assert.doesNotMatch(dungeonFeatureSource, /i18n\.t\('subtotal'\)/);
@@ -824,7 +1012,7 @@ test('队伍人数按官方公式缩放宝箱期望，默认 5 人且战斗掉�
   assert.equal(result.normalPerRun, 1.295);
   assert.equal(legacyInput.clears, result.clears);
   assert.equal(legacyInput.normalQuantity, result.normalQuantity * 5);
-  assert.equal(legacyInput.refinementQuantity, result.refinementQuantity * 5);
+  assert.ok(Math.abs(legacyInput.refinementQuantity - result.refinementQuantity * 5) < 1e-12);
   assert.equal(legacyInput.ticketQuantity, result.ticketQuantity * 5);
   [
     [
@@ -958,9 +1146,18 @@ test('普通与精炼宝箱分别扣除对应来源成本且每日收益不重�
     actionDetailMap: {
       '/actions/combat/test_dungeon': {
         hrid: '/actions/combat/test_dungeon',
-        combatZoneInfo: {isDungeon: true, dungeonInfo: {keyItemHrid: '/items/entry_key', rewardDropTable: [
-              {itemHrid: '/items/test_chest'}, {itemHrid: '/items/test_refinement_chest'}
-            ]}}
+        combatZoneInfo: {
+          isDungeon: true,
+          dungeonInfo: {
+            keyItemHrid: '/items/entry_key',
+            rewardDropTable: [
+              {
+                itemHrid: '/items/test_chest',
+                dropRate: 1
+              }, {itemHrid: '/items/test_refinement_chest', dropRate: -0.3, dropRatePerDifficultyTier: 0.6}
+            ]
+          }
+        }
       }
     },
     itemDetailMap: {
@@ -1097,6 +1294,10 @@ test('主脚本包含正式元信息、工具箱入口和完整国际化入口',
   assert.doesNotMatch(source, /useCharacterBuff|useCharacterDropQuantity|useCharacterDropRate|dailyHours/);
   assert.match(source, /costScenarios/);
   assert.match(dungeonFeatureSource, /useArtisanTea: true/);
+  assert.match(dungeonMessagesSource, /T1 精炼宝箱为每车普通宝箱 × 0\.36/);
+  assert.match(dungeonMessagesSource, /列表默认展示全部官方地下城/);
+  assert.match(dungeonMessagesSource, /Batch restores all official default dungeons/);
+  assert.doesNotMatch(dungeonMessagesSource, /列表默认展示四个地下城|defaults to all four dungeons/);
   assert.match(dungeonFeatureSource, /CharacterDataService\?\.getCharacterItems/);
   assert.match(dungeonFeatureSource, /item\?\.itemHrid === '\/items\/guzzling_pouch'/);
   assert.doesNotMatch(dungeonFeatureSource, /costMode|costCalculationMode/);
@@ -1310,6 +1511,38 @@ test('市场税选项默认勾选，悬浮提示与帮助文案从公共常量�
   assert.match(dungeonFeatureSource, /Math\.round\(COWBELL_TAX_RATE \* 100\)/);
 });
 
+test('收益结果只在有通关概率掉落时单独列出每日通关掉落产出', () => {
+  const Service = loadService();
+  const marketData = createCompleteMarketData(100, 80);
+  const service = new Service(createMarketService(marketData));
+  const Feature = vm.runInNewContext(
+    `${readVmSource('src/common/constants.js', 'src/modules/dungeon-profit/index.js')}
+        DungeonProfitCalculatorFeature;`
+  );
+  Feature.configure({i18n: {locale: 'zh-CN', t: (key) => key}});
+  const t0 = service.calculate({actionHrid: '/actions/combat/pirate_cove', difficultyTier: 0, clearMinutes: 14});
+  const t1 = service.calculate({actionHrid: '/actions/combat/pirate_cove', difficultyTier: 1, clearMinutes: 14});
+  const t0Rows = Feature.view.getResultRows({}, t0);
+  const t1Rows = Feature.view.getResultRows({}, t1);
+  const directRow = t1Rows.find((row) => row.key === 'directRewardDailyOutput');
+
+  assert.equal(
+    t0Rows.some((row) => row.key === 'directRewardDailyOutput'),
+    false
+  );
+  assert.ok(directRow);
+  assert.ok(Math.abs(directRow.quantity - t1.directRewardQuantity) < 1e-12);
+  assert.equal(directRow.values.materials.conservative, t1.directRewardOutputConservative);
+  assert.equal(directRow.values.materials.optimistic, t1.directRewardOutputOptimistic);
+  assert.equal(directRow.values.market.conservative, t1.directRewardOutputConservative);
+  assert.equal(directRow.values.market.optimistic, t1.directRewardOutputOptimistic);
+  assert.equal(directRow.values.custom, t1.directRewardOutputOptimistic);
+  assert.ok(
+    t1Rows.findIndex((row) => row.key === 'directRewardDailyOutput') <
+      t1Rows.findIndex((row) => row.key === 'profitPerRun')
+  );
+});
+
 test('地下城成本表同时展示制作和购买钥匙的单位及每日成本', () => {
   const Feature = vm.runInNewContext(
     `${readVmSource('src/common/constants.js', 'src/modules/dungeon-profit/index.js')}
@@ -1372,7 +1605,7 @@ test('地下城数量和金额最多显示两位小数且不补尾随零', () =>
 
   assert.equal(Feature.stateController.formatCount({}, 102.86), '102.86');
   assert.equal(Feature.stateController.formatCount({}, 1440 / 14), '102.86');
-  assert.equal(Feature.stateController.formatCount({}, 43.956), '43.96');
+  assert.equal(Feature.stateController.formatCount({}, 47.952), '47.95');
   assert.equal(Feature.stateController.formatCount({}, 133.2), '133.2');
   assert.equal(Feature.stateController.formatCount({}, 1.3), '1.3');
   assert.equal(Feature.stateController.formatCount({}, 2), '2');
@@ -1526,8 +1759,12 @@ test('地下城从角色持有的多个暴饮之囊中选择最高强化等级',
 
 test('分析文档列明宝箱数量公式、递归开箱和门票规则', () => {
   assert.match(analysisSource, /普通宝箱.*1\.295/);
-  assert.match(analysisSource, /T1.*1\.295 × 0\.33/);
+  assert.match(analysisSource, /1 \+ 20% × 难度/);
+  assert.match(analysisSource, /T1.*1\.295 × 0\.36/);
   assert.match(analysisSource, /T2.*1\.295/);
+  assert.match(analysisSource, /通关直接奖励/);
+  assert.match(analysisSource, /每日轮次 × 生效掉率/);
+  assert.match(analysisSource, /T0 生效掉率均为 0/);
   assert.match(analysisSource, /5 ÷ 队伍人数/);
   assert.match(analysisSource, /递归|期望掉落/);
   assert.match(analysisSource, /门票.*普通宝箱/);
@@ -1609,7 +1846,7 @@ test('地下城收益用页签切换批量模拟并按三行布局展示', () =>
   assert.match(dungeonFeatureSource, /getUpdatedText\(\)/);
   assert.match(dungeonFeatureSource, /getMapIconHref/);
   assert.match(dungeonFeatureSource, /getSpriteUrl\?\.\('actions'\)/);
-  assert.match(dungeonFeatureSource, /actions_sprite\.e6388cbc\.svg/);
+  assert.match(dungeonFeatureSource, /actions_sprite\.cfc3a843\.svg/);
   assert.doesNotMatch(dungeonFeatureSource, /getMapIconHref[\s\S]*keyItemHrid/);
   // 第三行列表：序号（可拖动排序）/地图/难度/队伍人数/单次耗时/每日药品饮料成本/期望数量 + 多行表头价格区。
   assert.match(dungeonFeatureSource, /data-batch-row-id/);
@@ -1647,7 +1884,7 @@ test('地下城收益用页签切换批量模拟并按三行布局展示', () =>
   assert.match(dungeonFeatureSource, /data-batch-result="marketBA"/);
   assert.match(dungeonFeatureSource, /batchEmptyHint/);
   assert.match(dungeonFeatureSource, /mst-dungeon-batch-remove/);
-  // 行内输入走局部刷新，不整块重绘导致焦点丢失；批量列表首次默认四个官方地图。
+  // 行内输入走局部刷新，不整块重绘导致焦点丢失；批量列表首次默认全部官方地图。
   assert.match(dungeonFeatureSource, /this\.refreshResults\(feature\)/);
   assert.match(dungeonFeatureSource, /syncRowField\(feature, event\.target\)/);
   assert.match(dungeonFeatureSource, /seedDefaultRows/);
@@ -1759,7 +1996,7 @@ test('批量模拟配置只存输入参数，同一 key 分模式保存并在打
   assert.equal(fresh.batchRows.length, 2);
   assert.equal(fresh.batchRows[0].actionHrid, service.getDungeons()[0].hrid);
   assert.equal(fresh.state.useArtisanTea, true);
-  // 恢复默认在批量模式下只清理批量小节，单图小节保留，批量回到四个默认地图；
+  // 恢复默认在批量模式下只清理批量小节，单图小节保留，批量回到全部默认地图；
   // 恢复默认置自动保存暂停标志，随后的默认态渲染不会把清空的配置写回。
   fresh.batchEnabled = true;
   Feature.batchView.restoreDefaults(fresh);
@@ -1767,7 +2004,7 @@ test('批量模拟配置只存输入参数，同一 key 分模式保存并在打
   const stored = JSON.parse(storage.get('MST_DUNGEON_config'));
   assert.equal(stored.batch, undefined);
   assert.equal(stored.single.actionHrid, '/actions/combat/pirate_cove');
-  assert.equal(fresh.batchRows.length, 4);
+  assert.equal(fresh.batchRows.length, 5);
   assert.equal(fresh.batchInitialized, true);
   // 暂停期间的默认态自动保存被跳过且解除暂停；下一次用户修改后的自动保存重新写回。
   Feature.batchView.autosave(fresh);
@@ -1777,9 +2014,9 @@ test('批量模拟配置只存输入参数，同一 key 分模式保存并在打
   fresh.batchRows[0].difficultyTier = 2;
   Feature.batchView.autosave(fresh);
   const storedAfterChange = JSON.parse(storage.get('MST_DUNGEON_config'));
-  assert.equal(storedAfterChange.batch.rows.length, 4);
+  assert.equal(storedAfterChange.batch.rows.length, 5);
   assert.equal(storedAfterChange.batch.rows[0].difficultyTier, 2);
-  // 无任何保存配置时批量仍默认四个官方地图。
+  // 无任何保存配置时批量仍默认全部官方地图。
   storage.clear();
   const fresh2 = new Feature(service);
   fresh2.state = {useArtisanTea: true, guzzlingLevel: '5'};
@@ -1790,7 +2027,7 @@ test('批量模拟配置只存输入参数，同一 key 分模式保存并在打
   fresh2.batchNextRowId = 0;
   fresh2.batchInitialized = false;
   Feature.batchView.loadSavedConfigs(fresh2);
-  assert.equal(fresh2.batchRows.length, 4);
+  assert.equal(fresh2.batchRows.length, 5);
   assert.equal(fresh2.batchInitialized, true);
   // 期望数量单元格：无精炼时只渲染普通一行，有精炼时两行。
   const quantityHtml = Feature.batchView.getExpectedQuantityCellHtml(

@@ -38,6 +38,8 @@ export function runMst() {
   // 市场数据源按当前入口域名自身读取：油猴头部 @match 已覆盖 www/裸域/test 三种格式的两个域名，
   // 任何入口页面都直接读取本站点的 game_data/marketplace.json，不跨域名混用。
   const marketUrl = `https://${hostname}/game_data/marketplace.json`;
+  // 市场指导价（marketItemValues）由游戏按版本号从本站点的 game_data/market_values.json 拉取。
+  const marketValuesUrl = `https://${hostname}/game_data/market_values.json`;
 
   // CONFIG 只保存运行期环境和阈值，具体业务常量集中放在 common/constants.js。
   const CONFIG = {
@@ -47,6 +49,7 @@ export function runMst() {
     PROFILE_CACHE_LIMIT,
     PROFILE_CACHE_MAX_BYTES,
     MARKET_URL: marketUrl,
+    MARKET_VALUES_URL: marketValuesUrl,
     characterId: new URLSearchParams(window.location.search).get('characterId'),
     MIN_FROM_LEVEL: HOUSE_MIN_FROM_LEVEL,
     MAX_FROM_LEVEL: HOUSE_MAX_FROM_LEVEL,

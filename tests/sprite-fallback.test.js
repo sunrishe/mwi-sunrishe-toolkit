@@ -50,8 +50,8 @@ test('图标路径：优先用页面上扫到的 sprite 路径，扫不到才用
   const sprite = createSpriteService(document);
   assert.equal(sprite.get('items'), GAME_ROOT_ITEMS, '扫描到的路径优先于硬编码默认值');
   // 页面上没有出现过的 sprite 回落到硬编码默认值；未知名称返回空串。
-  assert.equal(sprite.get('misc'), '/static/media/misc_sprite.02869244.svg');
-  assert.equal(sprite.get('chat_icons'), '/static/media/chat_icons_sprite.5a021815.svg', 'chat_icons 映射到 chatIcons');
+  assert.equal(sprite.get('misc'), '/static/media/misc_sprite.f194f31e.svg');
+  assert.equal(sprite.get('chat_icons'), '/static/media/chat_icons_sprite.9c561469.svg', 'chat_icons 映射到 chatIcons');
   assert.equal(sprite.get('nope'), '');
 });
 
@@ -114,24 +114,26 @@ test('图标路径：硬编码兜底与游戏源码当前引用一致', () => {
   const sourceDirs = fs
     .readdirSync(gameSourceRoot, {withFileTypes: true})
     .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(gameSourceRoot, entry.name));
+    .map((entry) => path.join(gameSourceRoot, entry.name))
+    .sort();
   assert.ok(sourceDirs.length > 0, 'references/game-source 下应有游戏源码目录');
-  const gameBundles = sourceDirs.flatMap((dir) =>
-    fs
-      .readdirSync(path.join(dir, 'static', 'js'))
-      .filter((name) => /^main\..*\.chunk\.js$/.test(name))
-      .map((name) => path.join(dir, 'static', 'js', name))
-  );
+  // 只校验最新版本目录。旧版本目录仅用于迁移期核对，不能为过时的硬编码兜底作证。
+  const latestDir = sourceDirs[sourceDirs.length - 1];
+  const gameBundles = fs
+    .readdirSync(path.join(latestDir, 'static', 'js'))
+    .filter((name) => /^main\..*\.chunk\.js$/.test(name))
+    .map((name) => path.join(latestDir, 'static', 'js', name));
   assert.ok(gameBundles.length > 0, '游戏源码应包含 main.*.chunk.js');
   const gameBundle = gameBundles.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+  const sprite = createSpriteService(createFakeDocument([]));
 
   const defaults = {
-    items: 'items_sprite.f58c9476.svg',
+    items: 'items_sprite.98a5518f.svg',
     skills: 'skills_sprite.3bb4d936.svg',
     abilities: 'abilities_sprite.fdd1b4de.svg',
-    actions: 'actions_sprite.e6388cbc.svg',
-    misc: 'misc_sprite.02869244.svg',
-    chatIcons: 'chat_icons_sprite.5a021815.svg'
+    actions: 'actions_sprite.cfc3a843.svg',
+    misc: 'misc_sprite.f194f31e.svg',
+    chatIcons: 'chat_icons_sprite.9c561469.svg'
   };
   for (const [
     type, fileName
@@ -139,6 +141,11 @@ test('图标路径：硬编码兜底与游戏源码当前引用一致', () => {
     assert.ok(
       gameBundle.includes(fileName),
       `icon 兜底路径应与游戏源码引用一致：${type} 期望 ${fileName}（游戏更新后同步 runtime.js 的 defaults）`
+    );
+    assert.equal(
+      sprite.defaults[type],
+      `/static/media/${fileName}`,
+      `runtime.js 的 ${type} 兜底路径应与当前游戏源码一致`
     );
   }
 });

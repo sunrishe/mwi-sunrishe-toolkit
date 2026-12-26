@@ -1,11 +1,16 @@
 // build-score-v26（MWITools v26 起的“着装评分”算法，与 legacy.js 战力打造分并行可选）
-// 对应参考：references/legacy-scripts/MWITools/MWITools_v26.4.12.js（src/features/build-score.js + calculateEnhancementPlan）
+// 对应参考：references/legacy-scripts/MWITools/MWITools_v26.4.28.js（src/features/build-score.js + calculateEnhancementPlan）
 export const buildScoreV26EnhancementMethods = {
-  // v26 ENHANCEMENT_PROFILE：强化模拟按顶配预设（140 级、房屋 8 级、星辰强化工具 +14、三件套 +10、幸运披风 +5、超强化茶 8 级）。
+  v26MaxAcquisitionDepth: 12,
+  v26ShopCurrencyHrids: Object.freeze([
+    '/items/chimerical_token', '/items/sinister_token', '/items/enchanted_token', '/items/pirate_token', '/items/task_token',
+    '/items/labyrinth_token', '/items/constellation_token'
+  ]),
+  // v26 ENHANCEMENT_PROFILE：强化模拟按 MWITools v26.4.28 顶配预设（148 级、房屋 8 级、星辰强化工具 +18、三件套 +10、幸运披风 +5、超强化茶 8 级）。
   v26EnhancementProfile: Object.freeze({
-    playerLevel: 140,
+    playerLevel: 148,
     houseLevel: 8,
-    tool: {hrid: '/items/celestial_enhancer', enhancementLevel: 14},
+    tool: {hrid: '/items/celestial_enhancer', enhancementLevel: 18},
     top: {hrid: '/items/enhancers_top', enhancementLevel: 10},
     bottoms: {hrid: '/items/enhancers_bottoms', enhancementLevel: 10},
     gloves: {hrid: '/items/enchanted_gloves', enhancementLevel: 10},
@@ -24,6 +29,17 @@ export const buildScoreV26EnhancementMethods = {
     14.5, 16.7, 19.2, 22, 25.1,
     28.5, 32.2, 36.2, 40.5, 45.1,
     50
+  ]),
+  v26EnhancementBonuses: Object.freeze([
+    0, 0.02, 0.042, 0.066, 0.092,
+    0.12, 0.15, 0.182, 0.216, 0.255,
+    0.29, 0.33, 0.372, 0.416, 0.462,
+    0.51, 0.56, 0.612, 0.666, 0.722,
+    0.78
+  ]),
+  v26ActionTypeBuffSourceKeys: Object.freeze([
+    'mooPassActionTypeBuffsMap', 'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap',
+    'consumableActionTypeBuffsMap', 'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap'
   ]),
   // v26 保护物品允许候选：基础物品、官方保护物品、保护之镜中取最便宜。
   _v26ProtectionCandidates(itemHrid, clientData) {
@@ -372,6 +388,121 @@ export const buildScoreV26EnhancementMethods = {
     ].flatMap((map) => Object.values(map || {}));
   },
 
+  // 与 MWITools getShopCurrencyValue 一致：地下城代币按可兑换物品收益折算。
+  // 当前代币商店的奖励与附加成本都有公平价值或官方出售价，缺价时按 0 处理。
+  _v26ShopCurrencyValue(currencyItemHrid, clientData, context = {cache: new Map(), visited: new Set()}) {
+    let bestValue = 0;
+    for (const detail of this._v26ShopDetails(clientData)) {
+      const costs = this._v26NormalizeCostRecords(detail);
+      const targetCost = costs.find((cost) => (cost?.itemHrid ?? cost?.hrid) === currencyItemHrid);
+      const targetCount = Number(targetCost?.count);
+      if (!(targetCount > 0)) continue;
+      let rewardValue = 0;
+      for (const reward of this._v26NormalizeRewardRecords(detail)) {
+        const itemHrid = reward?.itemHrid ?? reward?.hrid;
+        if (!itemHrid) continue;
+        const count = Number(reward.count ?? 1);
+        if (!(count > 0)) continue;
+        const unitValue = this._v26AssetValue(itemHrid, Number(reward.enhancementLevel ?? 0) || 0, clientData, context);
+        rewardValue += count * unitValue;
+      }
+      let otherCostValue = 0;
+      for (const cost of costs) {
+        const itemHrid = cost?.itemHrid ?? cost?.hrid;
+        if (!itemHrid || itemHrid === currencyItemHrid) continue;
+        const count = Number(cost?.count);
+        if (!(count > 0)) continue;
+        const unitValue = this._v26AssetValue(itemHrid, 0, clientData, context);
+        otherCostValue += count * unitValue;
+      }
+      bestValue = Math.max(bestValue, Math.max(0, rewardValue - otherCostValue) / targetCount);
+    }
+    return bestValue;
+  },
+
+  // 与 MWITools getDropRecords / getOpenableValue 一致：开启类物品按掉落期望值减钥匙成本。
+  _v26DropRecords(itemHrid, clientData) {
+    const entry = clientData.openableLootDropMap?.[itemHrid];
+    return Array.isArray(entry) ? entry : (entry?.drops ?? entry?.dropTable ?? entry?.items ?? []);
+  },
+
+  _v26DungeonEntryKeyItemHrid(itemHrid, clientData) {
+    const match = /^\/items\/(.+?)(?:_refinement)?_chest$/.exec(String(itemHrid ?? ''));
+    if (!match) return null;
+    const entryKeyItemHrid = `/items/${match[1]}_entry_key`;
+    return clientData.itemDetailMap?.[entryKeyItemHrid] ? entryKeyItemHrid : null;
+  },
+
+  _v26OpenableValue(itemHrid, clientData, context) {
+    const drops = this._v26DropRecords(itemHrid, clientData);
+    if (!Array.isArray(drops) || !drops.length) return 0;
+    let total = 0;
+    for (const drop of drops) {
+      const dropItemHrid = drop?.itemHrid ?? drop?.hrid;
+      if (!dropItemHrid) continue;
+      const rawDropRate = Array.isArray(drop.dropRate) ? drop.dropRate[0] : drop.dropRate;
+      const dropRate = Number.isFinite(Number(rawDropRate)) ? Math.max(0, Number(rawDropRate)) : 1;
+      const minimum = Number(drop.minCount ?? drop.count ?? 1);
+      const maximum = Number(drop.maxCount ?? drop.count ?? minimum);
+      if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) continue;
+      const expectedCount = dropRate * (minimum + maximum) * 0.5;
+      const value = this._v26AssetValue(dropItemHrid, Number(drop.enhancementLevel ?? 0) || 0, clientData, context);
+      total += expectedCount * value;
+    }
+    const keyItemHrid = clientData.itemDetailMap?.[itemHrid]?.openKeyItemHrid;
+    let keyCost = 0;
+    if (keyItemHrid) {
+      const keyCraftingCost = this._v26CraftedAcquisitionValue(keyItemHrid, 0, clientData, context);
+      if (!(keyCraftingCost > 0)) return 0;
+      keyCost += keyCraftingCost;
+    }
+    const entryKeyItemHrid = this._v26DungeonEntryKeyItemHrid(itemHrid, clientData);
+    if (entryKeyItemHrid) {
+      const entryKeyCost = this._v26AssetValue(entryKeyItemHrid, 0, clientData, context);
+      if (!(entryKeyCost > 0)) return 0;
+      keyCost += entryKeyCost;
+    }
+    return Math.max(0, total - keyCost);
+  },
+
+  // 与 MWITools getAssetValueInternal 的非强化分支一致：直接公平价值优先，
+  // 缺价时再尝试代币、信用、商店、精炼、开启期望和官方出售价。
+  _v26AssetValue(itemHrid, enhancementLevel = 0, clientData, context = {cache: new Map(), visited: new Set()}) {
+    if (!itemHrid) return 0;
+    if (itemHrid === '/items/coin') return 1;
+    const level = Number(enhancementLevel) || 0;
+    const cacheKey = `asset:${this._v26AssetItemKey(itemHrid, level)}`;
+    const cached = context.cache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    if (context.visited.has(cacheKey)) return 0;
+    const directFairValue = this._assetFairValue(itemHrid, level);
+    if (directFairValue > 0) return directFairValue;
+    if (clientData.itemDetailMap?.[itemHrid]?.scrollDetail?.personalBuffTypeHrid) return 0;
+    context.visited.add(cacheKey);
+    let value = 0;
+    if (itemHrid === '/items/cowbell') {
+      value = this._v26AssetValue('/items/bag_of_10_cowbells', 0, clientData, context) / 10;
+    } else if (this._v26GuildCreditHrids(clientData).has(itemHrid)) {
+      value = this._v26GuildCreditValue(itemHrid, clientData);
+    } else if (itemHrid === '/items/guild_token') {
+      value = this._v26GuildTokenValue(clientData, context);
+    } else if (this.v26ShopCurrencyHrids.includes(itemHrid)) {
+      value = this._v26ShopCurrencyValue(itemHrid, clientData, context);
+    } else {
+      value = Math.max(
+        this._v26ShopAcquisitionValue(itemHrid, level, clientData, context),
+        this._v26RefinedAcquisitionValue(itemHrid, level, clientData, context),
+        this._v26OpenableValue(itemHrid, clientData, context)
+      );
+    }
+    context.visited.delete(cacheKey);
+    if (!(value > 0)) value = directFairValue;
+    if (!(value > 0)) value = Number(clientData.itemDetailMap?.[itemHrid]?.sellPrice) || 0;
+    const normalizedValue = Number.isFinite(value) && value > 0 ? value : 0;
+    context.cache.set(cacheKey, normalizedValue);
+    return normalizedValue;
+  },
+
   // 与 MWITools getActionOutputIndexes 一致：动作产出按 物品#等级 与 升级目标 两种索引。
   _v26ActionOutputIndexes(clientData) {
     const source = clientData.actionDetailMap;
@@ -573,7 +704,7 @@ export const buildScoreV26EnhancementMethods = {
     for (const detail of Object.values(clientData.itemDetailMap || {})) {
       const itemHrid = detail?.hrid ?? detail?.itemHrid;
       if (!itemHrid || itemHrid === '/items/guild_token') continue;
-      const materialValue = this._fairValue(itemHrid, 0);
+      const materialValue = this._assetFairValue(itemHrid, 0);
       if (!(materialValue > 0)) continue;
       for (const conversion of detail?.guildCreditConversions ?? []) {
         if (conversion?.creditItemHrid !== creditItemHrid) continue;
@@ -587,7 +718,7 @@ export const buildScoreV26EnhancementMethods = {
   },
 
   // 与 MWITools getGuildTokenValue 一致：公会代币价值按可兑换信用价值的最大值折算。
-  _v26GuildTokenValue(clientData, context) {
+  _v26GuildTokenValue(clientData, context = {cache: new Map(), visited: new Set()}) {
     const detail = clientData.itemDetailMap?.['/items/guild_token'];
     let bestValue = 0;
     for (const conversion of detail?.guildCreditConversions ?? []) {
@@ -595,11 +726,288 @@ export const buildScoreV26EnhancementMethods = {
       const tokenCount = Number(conversion?.guildTokenCount ?? conversion?.itemCount);
       const creditCount = Number(conversion?.creditCount);
       if (!creditItemHrid || !(tokenCount > 0) || !(creditCount > 0)) continue;
-      const creditValue = this._v26AcquisitionCostValue(creditItemHrid, 0, clientData, context);
+      const creditValue = this._v26AssetValue(creditItemHrid, 0, clientData, context);
       if (!(creditValue > 0)) continue;
       bestValue = Math.max(bestValue, (creditValue * creditCount) / tokenCount);
     }
     return bestValue;
+  },
+
+  // 与 MWITools getActionBuffs / getAuthoritativeActionBuffs 一致：把当前生效的行动增益
+  // 按来源合并；正在执行对应任务时额外带入任务装备增益。
+  _v26ActionBuffs(actionDetail, rawCharacterData) {
+    const actionType = actionDetail?.type;
+    if (!actionType) return [];
+    const buffs = this.v26ActionTypeBuffSourceKeys.flatMap((key) => {
+      const source = rawCharacterData?.[key]?.[actionType];
+      return Array.isArray(source) ? source : [];
+    });
+    const isActiveTask =
+      Boolean(actionDetail?.hrid) &&
+      (rawCharacterData?.characterQuests || []).some((quest) => {
+        if (quest?.actionHrid !== actionDetail.hrid) return false;
+        return (
+          quest.category === '/quest_category/random_task' &&
+          quest.type === '/quest_type/action' &&
+          quest.status === '/quest_status/in_progress'
+        );
+      });
+    if (isActiveTask && Array.isArray(rawCharacterData?.equipmentTaskActionBuffs)) {
+      buffs.push(...rawCharacterData.equipmentTaskActionBuffs);
+    }
+    return buffs;
+  },
+
+  _v26SumActionBuffs(buffs, typeHrid, {includeRatio = true} = {}) {
+    return (buffs || [])
+      .filter((buff) => buff?.typeHrid === typeHrid)
+      .reduce(
+        (sum, buff) => sum + (Number(buff.flatBoost) || 0) + (includeRatio ? Number(buff.ratioBoost) || 0 : 0),
+        0
+      );
+  },
+
+  // 与 MWITools getTotalEffiPercentage / getActionSpeedPercent 的旧数据兜底一致：
+  // 尚未收到行动增益快照时，用技能等级差、房屋、茶、装备与工具分别计算效率和速度。
+  _v26LegacyActionTiming(detail, rawCharacterData, clientData) {
+    const actionType = detail?.type || '';
+    const actionTypeName = actionType.replace('/action_types/', '');
+    const itemDetailMap = clientData.itemDetailMap || {};
+    const items = rawCharacterData.characterItems || [];
+    const speedStatMap = {
+      '/action_types/brewing': 'brewingSpeed',
+      '/action_types/cheesesmithing': 'cheesesmithingSpeed',
+      '/action_types/cooking': 'cookingSpeed',
+      '/action_types/crafting': 'craftingSpeed',
+      '/action_types/foraging': 'foragingSpeed',
+      '/action_types/milking': 'milkingSpeed',
+      '/action_types/tailoring': 'tailoringSpeed',
+      '/action_types/woodcutting': 'woodcuttingSpeed',
+      '/action_types/alchemy': 'alchemySpeed'
+    };
+    const houseMap = {
+      '/action_types/brewing': '/house_rooms/brewery',
+      '/action_types/cheesesmithing': '/house_rooms/forge',
+      '/action_types/cooking': '/house_rooms/kitchen',
+      '/action_types/crafting': '/house_rooms/workshop',
+      '/action_types/foraging': '/house_rooms/garden',
+      '/action_types/milking': '/house_rooms/dairy_barn',
+      '/action_types/tailoring': '/house_rooms/sewing_parlor',
+      '/action_types/woodcutting': '/house_rooms/log_shed',
+      '/action_types/alchemy': '/house_rooms/laboratory'
+    };
+    let speedBuff = 0;
+    const speedStat = speedStatMap[actionType];
+    for (const item of items) {
+      if (!String(item?.itemLocationHrid || '').includes('_tool') || !speedStat) continue;
+      const speed = Number(itemDetailMap[item.itemHrid]?.equipmentDetail?.noncombatStats?.[speedStat]) || 0;
+      const enhancementBonus = 1 + (this.v26EnhancementBonuses[Number(item.enhancementLevel) || 0] ?? 0);
+      speedBuff += speed * enhancementBonus;
+    }
+    const speedPercent = Number((speedBuff * 100).toFixed(1));
+    const requiredLevel = Number(detail?.levelRequirement?.level || 0);
+    const currentLevel = Number(
+      (rawCharacterData.characterSkills || []).find((skill) => skill?.skillHrid === detail?.levelRequirement?.skillHrid)
+        ?.level ?? requiredLevel
+    );
+    let efficiencyPercent = Math.max(0, currentLevel - requiredLevel);
+    const houseRoomHrid = houseMap[actionType];
+    const houseRoom = rawCharacterData.characterHouseRoomMap?.[houseRoomHrid];
+    const houseLevel = Number(typeof houseRoom === 'object' ? houseRoom?.level : houseRoom) || 0;
+    if (houseRoomHrid && houseLevel > 0) efficiencyPercent += houseLevel * 1.5;
+    for (const drink of rawCharacterData.actionTypeDrinkSlotsMap?.[actionType] || []) {
+      if (!drink?.itemHrid) continue;
+      for (const buff of itemDetailMap[drink.itemHrid]?.consumableDetail?.buffs || []) {
+        const flatBoost = Number(buff?.flatBoost) || 0;
+        if (buff?.typeHrid === '/buff_types/efficiency') efficiencyPercent += flatBoost * 100;
+        else if (buff?.typeHrid === '/buff_types/action_level') efficiencyPercent -= flatBoost;
+        else if (buff?.typeHrid === `/buff_types/${actionTypeName}_level`) efficiencyPercent += flatBoost;
+      }
+    }
+    let equipmentEfficiency = 0;
+    const actionEfficiencyStat = `${actionTypeName}Efficiency`;
+    for (const item of items) {
+      if (item?.itemLocationHrid === '/item_locations/inventory') continue;
+      const equipmentDetail = itemDetailMap[item?.itemHrid]?.equipmentDetail;
+      const level = Number(item?.enhancementLevel) || 0;
+      const accessory = /earrings|ring|neck/.test(String(item?.itemLocationHrid || ''));
+      const bonus = accessory
+        ? 1 + (this.v26EnhancementBonuses[level] ?? 0) * 5
+        : 1 + (this.v26EnhancementBonuses[level] ?? 0);
+      for (const stat of [
+        actionEfficiencyStat, 'skillingEfficiency'
+      ]) {
+        const value = Number(equipmentDetail?.noncombatStats?.[stat]) || 0;
+        if (value > 0) equipmentEfficiency += value * bonus;
+      }
+    }
+    efficiencyPercent += Number((equipmentEfficiency * 100).toFixed(1));
+    return {speedPercent, efficiencyPercent};
+  },
+
+  // 与 MWITools getDrinkConcentrationMultiplier 一致：按当前穿戴的暴饮之囊及强化等级放大茶效果。
+  _v26DrinkConcentrationMultiplier(rawCharacterData, clientData) {
+    const pouch = (rawCharacterData?.characterItems || [])
+      .filter(
+        (item) =>
+          item?.itemLocationHrid !== '/item_locations/inventory' &&
+          item?.itemHrid === '/items/guzzling_pouch' &&
+          Number(item.count ?? 1) > 0
+      )
+      .sort((left, right) => Number(right.enhancementLevel || 0) - Number(left.enhancementLevel || 0))[0];
+    if (!pouch) return 1;
+    const equipment = clientData.itemDetailMap?.['/items/guzzling_pouch']?.equipmentDetail;
+    const base = Number(equipment?.noncombatStats?.drinkConcentration ?? 0.1);
+    const enhancementPercent = Number(equipment?.noncombatEnhancementBonuses?.drinkConcentration ?? base);
+    const level = Math.max(0, Math.floor(Number(pouch.enhancementLevel) || 0));
+    return Math.max(1, 1 + base + enhancementPercent * (this.v26EnhancementBonuses[level] ?? 0));
+  },
+
+  // 与 MWITools getDirectInputs 一致：配方输入合并升级底子（upgradeItemHrid 计入输入并 +1）。
+  _v26DirectInputs(detail) {
+    const inputs = (detail?.inputItems || []).map((item) => ({
+      itemHrid: item.itemHrid,
+      enhancementLevel: Number(item.enhancementLevel ?? 0) || 0,
+      count: Number(item.count) || 0,
+      isUpgradeItem: false,
+      upgradeItemCount: 0
+    }));
+    if (detail?.upgradeItemHrid) {
+      const matchingIndex = inputs.findIndex((input) => input.itemHrid === detail.upgradeItemHrid);
+      if (matchingIndex >= 0) {
+        inputs[matchingIndex] = {
+          ...inputs[matchingIndex],
+          count: inputs[matchingIndex].count + 1,
+          isUpgradeItem: true,
+          upgradeItemCount: 1
+        };
+      } else {
+        inputs.push({
+          itemHrid: detail.upgradeItemHrid,
+          enhancementLevel: 0,
+          count: 1,
+          isUpgradeItem: true,
+          upgradeItemCount: 1
+        });
+      }
+    }
+    return inputs;
+  },
+
+  // MWITools projectAction 的生产投影子集：精炼与 charm 成本只依赖每行动实际投入、产出数量和茶消耗。
+  // 按当前角色效率、速度与茶槽计算；客户端或角色数据缺失时返回 null，由调用方回退原始配方。
+  _v26ProjectProductionAction(actionHrid, clientData) {
+    const rawCharacterData = this.ctx?.DataHub?.characterData?.raw;
+    const detail = clientData?.actionDetailMap?.[actionHrid];
+    if (
+      !rawCharacterData ||
+      !detail ||
+      !Array.isArray(rawCharacterData.characterSkills) ||
+      !rawCharacterData.actionTypeDrinkSlotsMap
+    ) {
+      return null;
+    }
+    const drinks = (rawCharacterData.actionTypeDrinkSlotsMap?.[detail.type] || [])
+      .filter((drink) => drink?.itemHrid)
+      .map((drink) => drink.itemHrid);
+    if (drinks.some((itemHrid) => !clientData.itemDetailMap?.[itemHrid])) return null;
+    const concentrationMultiplier = this._v26DrinkConcentrationMultiplier(rawCharacterData, clientData);
+    let baseArtisan = 0;
+    let baseQuantity = 0;
+    for (const drink of drinks) {
+      for (const buff of clientData.itemDetailMap[drink]?.consumableDetail?.buffs || []) {
+        const flatBoost = Number(buff?.flatBoost) || 0;
+        if (buff?.typeHrid === '/buff_types/artisan') baseArtisan += flatBoost;
+        else if (buff?.typeHrid === '/buff_types/gathering' || buff?.typeHrid === '/buff_types/gourmet') {
+          baseQuantity += flatBoost;
+        }
+      }
+    }
+    const buffs = this._v26ActionBuffs(detail, rawCharacterData);
+    const hasAuthoritativeBuffSources = this.v26ActionTypeBuffSourceKeys.some(
+      (key) => rawCharacterData[key] && typeof rawCharacterData[key] === 'object'
+    );
+    const consumableBuffs = rawCharacterData?.consumableActionTypeBuffsMap?.[detail.type];
+    const hasConsumableBuffs = Array.isArray(consumableBuffs);
+    const effectiveTeaBuff = (typeHrids, baseValue) => {
+      const fromAuthoritative = typeHrids.reduce((sum, typeHrid) => sum + this._v26SumActionBuffs(buffs, typeHrid), 0);
+      return fromAuthoritative + (hasConsumableBuffs ? 0 : baseValue * concentrationMultiplier);
+    };
+    const lessResource = Math.min(
+      1,
+      Math.max(
+        0,
+        effectiveTeaBuff(
+          [
+            '/buff_types/artisan'
+          ],
+          baseArtisan
+        )
+      )
+    );
+    const directEfficiency = this._v26SumActionBuffs(buffs, '/buff_types/efficiency') * 100;
+    const actionTypeName = String(detail.type || '').replace('/action_types/', '');
+    const skillHrid = `/skills/${actionTypeName}`;
+    const baseSkillLevel = Number(
+      (rawCharacterData.characterSkills || []).find((skill) => skill?.skillHrid === skillHrid)?.level
+    );
+    let levelEfficiency = 0;
+    if (Number.isFinite(baseSkillLevel) && detail.levelRequirement) {
+      const levelBuffs = buffs.filter((buff) => buff?.typeHrid === `/buff_types/${actionTypeName}_level`);
+      const levelRatioBoost = levelBuffs.reduce((sum, buff) => sum + (Number(buff.ratioBoost) || 0), 0);
+      const levelFlatBoost = levelBuffs.reduce((sum, buff) => sum + (Number(buff.flatBoost) || 0), 0);
+      const boostedSkillLevel = (1 + levelRatioBoost) * baseSkillLevel + levelFlatBoost;
+      const actionLevelBoost = this._v26SumActionBuffs(buffs, '/buff_types/action_level', {
+        includeRatio: false
+      });
+      const requiredLevel = Number(detail.levelRequirement.level || 0) + actionLevelBoost;
+      levelEfficiency = Math.max(0, boostedSkillLevel - requiredLevel);
+    }
+    let efficiencyPercent = directEfficiency + levelEfficiency;
+    let speedPercent = this._v26SumActionBuffs(buffs, '/buff_types/action_speed') * 100;
+    if (!hasAuthoritativeBuffSources) {
+      const legacy = this._v26LegacyActionTiming(detail, rawCharacterData, clientData);
+      efficiencyPercent = legacy.efficiencyPercent;
+      speedPercent = legacy.speedPercent;
+    }
+    const baseSeconds = Number(detail.baseTimeCost) / 1e9;
+    let secondsPerAction = null;
+    if (Number.isFinite(baseSeconds) && baseSeconds > 0) {
+      const cycleSeconds = Math.max(3, baseSeconds / (1 + speedPercent / 100));
+      secondsPerAction = cycleSeconds / (1 + efficiencyPercent / 100);
+    }
+    const inputs = this._v26DirectInputs(detail).map((input) => {
+      const count = Math.max(0, Number(input.count) || 0);
+      const effectiveCount = input.isUpgradeItem
+        ? 1 + Math.max(0, count - 1) * (1 - lessResource)
+        : count * (1 - lessResource);
+      return {...input, effectiveCount};
+    });
+    const quantityMultiplier =
+      1 +
+      Math.max(
+        0,
+        effectiveTeaBuff(
+          [
+            '/buff_types/gathering', '/buff_types/gourmet'
+          ],
+          baseQuantity
+        )
+      );
+    const outputs = (detail.outputItems || [])
+      .filter((output) => output?.itemHrid)
+      .map((output) => ({
+        itemHrid: output.itemHrid,
+        count: Number(output.count) || 0,
+        effectiveCount: (Number(output.count) || 0) * quantityMultiplier
+      }));
+    const teaCountPerAction = secondsPerAction ? (secondsPerAction / 300) * concentrationMultiplier : 0;
+    return {
+      status: secondsPerAction ? 'complete' : 'incomplete',
+      inputs,
+      outputs,
+      teaInputs: teaCountPerAction > 0 ? drinks.map((itemHrid) => ({itemHrid, count: teaCountPerAction})) : []
+    };
   },
 
   // 与 MWITools charmRecipe 一致：第一个产出该 charm 的动作即其配方。
@@ -625,24 +1033,47 @@ export const buildScoreV26EnhancementMethods = {
     return inputs;
   },
 
-  // 与 MWITools resolveCharmLeafPrice 一致：charm 底子叶子价 = 市场公平价值或商店金币价。
-  _v26CharmLeafPrice(itemHrid, clientData) {
-    return this._fairValue(itemHrid, 0) || this._v26NonTradableCoinShopPrice(itemHrid, clientData);
+  _v26RefinementCostComponents(recipe, clientData) {
+    const rawInputs = (recipe?.inputItems || []).map((input) => ({
+      itemHrid: input.itemHrid,
+      count: Number(input.count) || 0
+    }));
+    const projection = this._v26ProjectProductionAction(recipe?.actionHrid, clientData);
+    if (!projection) return rawInputs;
+    return [
+      ...projection.inputs
+        .filter((input) => !input.isUpgradeItem && input?.itemHrid && input.effectiveCount > 0)
+        .map((input) => ({itemHrid: input.itemHrid, count: input.effectiveCount})), ...projection.teaInputs
+    ];
   },
 
-  // 与 MWITools charmBaseCost 一致：charm 底子成本按配方递归累加（charm 输入递归、其余按叶子价），
-  // 除以单次产出数量；茶消耗投影依赖玩家实时状态，此处按配方原样（与精炼成本同一降级口径）。
+  // 与 MWITools resolveCharmLeafPrice 一致：charm 底子叶子价 = 市场公平价值或商店金币价。
+  _v26CharmLeafPrice(itemHrid, clientData) {
+    return this._assetFairValue(itemHrid, 0) || this._v26NonTradableCoinShopPrice(itemHrid, clientData);
+  },
+
+  // 与 MWITools charmBaseCost 一致：charm 底子成本按当前生产投影递归累加（charm 输入递归、
+  // 其余按叶子价），并计入当前茶槽的茶消耗；除以投影后的单次产出数量。
   _v26CharmBaseCost(itemHrid, clientData, visited = new Set()) {
     if (!itemHrid || visited.has(itemHrid)) return 0;
     const recipe = this._v26CharmRecipe(itemHrid, clientData);
     if (!recipe) return this._v26CharmLeafPrice(itemHrid, clientData);
-    const outputCount = (recipe.outputItems || [])
+    const projection = this._v26ProjectProductionAction(recipe.hrid, clientData);
+    const projectedOutputCount = (projection?.outputs || [])
       .filter((output) => output.itemHrid === itemHrid)
-      .reduce((sum, output) => sum + (Number(output.count) > 0 ? Number(output.count) : 0), 0);
+      .reduce((sum, output) => sum + (Number(output.effectiveCount ?? output.count) || 0), 0);
+    const outputCount =
+      projectedOutputCount ||
+      (recipe.outputItems || [])
+        .filter((output) => output.itemHrid === itemHrid)
+        .reduce((sum, output) => sum + (Number(output.count) > 0 ? Number(output.count) : 0), 0);
     if (!(outputCount > 0)) return 0;
     const nextVisited = new Set(visited).add(itemHrid);
     let totalCost = 0;
-    for (const input of this._v26CharmInputs(recipe)) {
+    const inputs = projection
+      ? projection.inputs.map((input) => ({itemHrid: input.itemHrid, count: input.effectiveCount}))
+      : this._v26CharmInputs(recipe);
+    for (const input of inputs) {
       if (!input.itemHrid || !(input.count > 0)) continue;
       const unitPrice = input.itemHrid.endsWith('_charm')
         ? this._v26CharmBaseCost(input.itemHrid, clientData, nextVisited)
@@ -650,21 +1081,27 @@ export const buildScoreV26EnhancementMethods = {
       if (!(unitPrice > 0)) return 0;
       totalCost += input.count * unitPrice;
     }
+    for (const tea of projection?.teaInputs || []) {
+      const unitPrice = this._v26CharmLeafPrice(tea.itemHrid, clientData);
+      if (!(unitPrice > 0)) return 0;
+      totalCost += tea.count * unitPrice;
+    }
     return totalCost > 0 ? totalCost / outputCount : 0;
   },
 
   // 与 MWITools acquisitionCostValue / getAssetValueInternal（forceAcquisitionValue）一致：
-  // 获取成本取市场公平价值、商店购买、制作、精炼四者最小，递归计价并带循环检测与结果缓存；
+  // 获取成本取市场公平价值、商店购买/代币兑换、制作、精炼最小，递归计价并带循环检测与结果缓存；
   // 公会代币与信用走官方兑换折算分支；全链无价时退回公平价值、再退回官方出售价。
   _v26AcquisitionCostValue(itemHrid, enhancementLevel, clientData, context) {
     if (itemHrid === '/items/coin') return 1;
+    if (context.visited.size >= this.v26MaxAcquisitionDepth) return 0;
     const level = Number(enhancementLevel) || 0;
     const key = this._v26AssetItemKey(itemHrid, level);
     const cached = context.cache.get(key);
     if (cached !== undefined) return cached;
     if (context.visited.has(key)) return 0;
     context.visited.add(key);
-    const directFairValue = this._fairValue(itemHrid, level);
+    const directFairValue = this._assetFairValue(itemHrid, level);
     let value = 0;
     if (itemHrid === '/items/cowbell') {
       value = this._v26AcquisitionCostValue('/items/bag_of_10_cowbells', 0, clientData, context) / 10;
@@ -672,6 +1109,8 @@ export const buildScoreV26EnhancementMethods = {
       value = this._v26GuildCreditValue(itemHrid, clientData);
     } else if (itemHrid === '/items/guild_token') {
       value = this._v26GuildTokenValue(clientData, context);
+    } else if (this.v26ShopCurrencyHrids.includes(itemHrid)) {
+      value = this._v26ShopCurrencyValue(itemHrid, clientData, context);
     } else {
       const candidates = [
         directFairValue, this._v26ShopAcquisitionValue(itemHrid, level, clientData, context), this._v26CraftedAcquisitionValue(itemHrid, level, clientData, context), this._v26RefinedAcquisitionValue(itemHrid, level, clientData, context)
@@ -686,8 +1125,8 @@ export const buildScoreV26EnhancementMethods = {
     return normalizedValue;
   },
 
-  // 与 v26 getEnhancedEquipmentCost 对齐的强化计划；projectAction 依赖降级：
-  // 精炼与 charm 配方按配方原样计价（不含茶消耗投影），其余环节与 MWITools 同构。
+  // 与 v26 getEnhancedEquipmentCost 对齐的强化计划；精炼与 charm 底子按当前生产投影计价，
+  // 包含当前工匠茶减料与茶槽消耗，其余环节与 MWITools 同构。
   _calculateV26EnhancementPlan(
     itemHrid,
     targetLevel,
@@ -710,18 +1149,18 @@ export const buildScoreV26EnhancementMethods = {
     let hasMissingRequiredPrice = !basePrice;
     for (const cost of item.enhancementCosts) {
       const unitPrice =
-        this._fairValue(cost.itemHrid, 0) || this._v26NonTradableCoinShopPrice(cost.itemHrid, clientData);
+        this._assetFairValue(cost.itemHrid, 0) || this._v26NonTradableCoinShopPrice(cost.itemHrid, clientData);
       if (!unitPrice) hasMissingRequiredPrice = true;
       materialCostPerAction += unitPrice * Number(cost.count || 0);
     }
     let refinementCost = 0;
-    for (const cost of refiningRecipe.inputItems ?? []) {
+    for (const cost of this._v26RefinementCostComponents(refiningRecipe, clientData)) {
       const unitPrice = this._v26AcquisitionCostValue(cost.itemHrid, 0, clientData, context);
       if (!unitPrice) hasMissingRequiredPrice = true;
       refinementCost += unitPrice * Number(cost.count || 0);
     }
-    const ultraTeaPrice = this._fairValue('/items/ultra_enhancing_tea', 0);
-    const blessedTeaPrice = this._fairValue('/items/blessed_tea', 0);
+    const ultraTeaPrice = this._assetFairValue('/items/ultra_enhancing_tea', 0);
+    const blessedTeaPrice = this._assetFairValue('/items/blessed_tea', 0);
     if (!ultraTeaPrice || !blessedTeaPrice) hasMissingRequiredPrice = true;
     if (hasMissingRequiredPrice) return null;
     let protectionChoice = null;
@@ -731,14 +1170,14 @@ export const buildScoreV26EnhancementMethods = {
       }
     };
     if (forcedProtectionItemHrid) {
-      considerProtection(forcedProtectionItemHrid, this._fairValue(forcedProtectionItemHrid, 0));
+      considerProtection(forcedProtectionItemHrid, this._assetFairValue(forcedProtectionItemHrid, 0));
     } else {
       for (const candidate of this._v26ProtectionCandidates(baseItemHrid, clientData)) {
-        considerProtection(candidate, this._fairValue(candidate, 0));
+        considerProtection(candidate, this._assetFairValue(candidate, 0));
       }
     }
     const protectionPrice = protectionChoice?.value ?? 0;
-    const philosopherMirrorPrice = this._fairValue('/items/philosophers_mirror', 0);
+    const philosopherMirrorPrice = this._assetFairValue('/items/philosophers_mirror', 0);
     const ultraTeaCostPerAction =
       (stats.secondsPerAction / this.v26EnhancementProfile.teaDurationSeconds) * ultraTeaPrice;
     const blessedTeaCostPerNormalAction =
@@ -793,6 +1232,41 @@ export const buildScoreV26EnhancementMethods = {
 
 // build-score-new-calculators（新版算法：MWITools 口径）
 export const buildScoreNewCalculators = {
+  // MWITools ensureAssetValuationMarketSnapshot：资产估值首次使用时冻结行情。
+  // 房屋与技能仍使用实时 _fairValue，只有装备、代币和强化材料使用此快照。
+  _ensureAssetValuationMarketSnapshot() {
+    if (!this.assetValuationMarketSnapshot) {
+      this.assetValuationMarketSnapshot = {
+        marketData: this.marketService?.marketData || {},
+        marketItemValues: Object.fromEntries(
+          Object.entries(this.marketService?.marketItemValues || {}).map(
+            ([
+              itemHrid, levels
+            ]) => [
+              itemHrid, {...(levels || {})}
+            ]
+          )
+        )
+      };
+    }
+    return this.assetValuationMarketSnapshot;
+  },
+
+  _assetFairValue(itemHrid, enhancementLevel = 0) {
+    if (itemHrid === '/items/coin') return 1;
+    const snapshot = this._ensureAssetValuationMarketSnapshot();
+    const itemValues = snapshot.marketItemValues?.[itemHrid];
+    const serverValue = Number(itemValues?.[enhancementLevel] ?? itemValues?.[String(enhancementLevel)] ?? 0);
+    if (Number.isFinite(serverValue) && serverValue > 0) return serverValue;
+    const row =
+      snapshot.marketData?.[itemHrid]?.[enhancementLevel] ??
+      snapshot.marketData?.[itemHrid]?.[String(enhancementLevel)];
+    const ask = Number(row?.a) > 0 ? Number(row.a) : 0;
+    const bid = Number(row?.b) > 0 ? Number(row.b) : 0;
+    if (ask > 0 && bid > 0) return (ask + bid) / 2;
+    return ask || bid || 0;
+  },
+
   // 公平价值与 MWITools 一致：官方市场价值（marketItemValues）优先，其次左右报价平均，最后单侧报价。
   _fairValue(itemHrid, enhancementLevel = 0) {
     if (itemHrid === '/items/coin') return 1;
@@ -820,29 +1294,41 @@ export const buildScoreNewCalculators = {
   },
 
   // 单件装备估值：强化装备按 v26 强化计划成本，与公平价值偏差不超过 20% 时仍用公平价值；
-  // 背部装备与 v26.4.14 getEnhancedEquipmentCost 一致：强制保护之镜但允许贤者之镜方案。
+  // 背部装备与 v26.4.28 getEnhancedEquipmentCost 一致：强制保护之镜但允许贤者之镜方案。
   _getItemValue(item, clientData, context = {cache: new Map(), visited: new Set()}) {
     const enhancementLevel = Number(item.enhancementLevel || 0);
-    const fairValue = this._fairValue(item.itemHrid, enhancementLevel);
-    if (enhancementLevel <= 0 || !clientData.itemDetailMap?.[item.itemHrid]?.equipmentDetail) {
-      return fairValue;
-    }
+    const fairValue = this._assetFairValue(item.itemHrid, enhancementLevel);
     const backEquipment = this._isBackEquipment(item.itemHrid, item.itemLocationHrid, clientData);
-    const plan = this._calculateV26EnhancementPlan(
-      item.itemHrid,
-      enhancementLevel,
-      clientData,
-      {
-        forcedProtectionItemHrid: backEquipment ? '/items/mirror_of_protection' : null,
-        allowPhilosopherMirror: true
-      },
-      context
+    if (enhancementLevel > 0 && clientData.itemDetailMap?.[item.itemHrid]?.equipmentDetail) {
+      const plan = this._calculateV26EnhancementPlan(
+        item.itemHrid,
+        enhancementLevel,
+        clientData,
+        {
+          forcedProtectionItemHrid: backEquipment ? '/items/mirror_of_protection' : null,
+          allowPhilosopherMirror: true
+        },
+        context
+      );
+      const enhancementCost = plan?.status === 'complete' && plan.totalCost > 0 ? plan.totalCost : 0;
+      if (enhancementCost > 0) {
+        const deviation =
+          fairValue > 0 ? Math.abs(fairValue - enhancementCost) / enhancementCost : Number.POSITIVE_INFINITY;
+        return fairValue > 0 && deviation <= 0.2 ? fairValue : enhancementCost;
+      }
+      // 与 MWITools getAssetValueInternal 一致：强化计划不可用时，有直接公平价值就直接采用。
+      if (fairValue > 0) return fairValue;
+    }
+    if (backEquipment && item.itemHrid.endsWith('_refined')) {
+      return this._v26AcquisitionCostValue(item.itemHrid, enhancementLevel, clientData, context);
+    }
+    if (fairValue > 0) return fairValue;
+    const fallbackValue = Math.max(
+      backEquipment ? 0 : this._v26ShopAcquisitionValue(item.itemHrid, enhancementLevel, clientData, context),
+      this._v26RefinedAcquisitionValue(item.itemHrid, enhancementLevel, clientData, context),
+      this._v26OpenableValue(item.itemHrid, clientData, context)
     );
-    const enhancementCost = plan?.status === 'complete' && plan.totalCost > 0 ? plan.totalCost : 0;
-    if (enhancementCost <= 0) return fairValue;
-    const deviation =
-      fairValue > 0 ? Math.abs(fairValue - enhancementCost) / enhancementCost : Number.POSITIVE_INFINITY;
-    return fairValue > 0 && deviation <= 0.2 ? fairValue : enhancementCost;
+    return fallbackValue > 0 ? fallbackValue : Number(clientData.itemDetailMap?.[item.itemHrid]?.sellPrice) || 0;
   },
 
   // 装备分按战斗装备、生活工具、生活装备三类分别汇总，口径与 MWITools 一致。
@@ -876,7 +1362,7 @@ export const buildScoreNewCalculators = {
       items[`${item.itemHrid}::${Number(item.enhancementLevel || 0)}::${item.itemLocationHrid}`] = value / 1_000_000;
     }
     const abilities = {};
-    (cardData.abilities || []).forEach((ability) => {
+    this._getScoreAbilities(cardData).forEach((ability) => {
       if (!ability.abilityHrid) return;
       const cost = this._calculateV26AbilityCost(ability, clientData);
       if (!(cost > 0)) return;
@@ -975,19 +1461,18 @@ export const buildScoreNewCalculators = {
     return Number.isSafeInteger(level) && level > 0 ? level : 0;
   },
 
-  // 单个公会神龛增益的分值（着装评分口径）：生效等级内逐级代币与信用成本。
+  // 单个公会神龛增益的分值（着装评分口径）：按角色已解锁增益等级逐级累加代币与信用成本。
   // valid 为 false 表示数据不可估值（与聚合口径一致，该组整体不计入）。
-  _calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context) {
-    const currentLevel = shrineLevel > 0 ? Math.min(buffLevel, shrineLevel) : buffLevel;
+  _calculateV26GuildShrineBuffValue(detail, buffLevel, clientData) {
     let value = 0;
     const levelCosts = detail.levelCosts;
     if (!levelCosts) return {value, valid: false};
-    for (let level = 1; level <= currentLevel; level++) {
+    for (let level = 1; level <= buffLevel; level++) {
       const cost = levelCosts[level] ?? levelCosts[String(level)];
       if (!cost) return {value, valid: false};
       const guildTokenCount = Number(cost.guildTokenCost);
       if (guildTokenCount) {
-        const tokenValue = this._v26GuildTokenValue(clientData, context);
+        const tokenValue = this._v26GuildTokenValue(clientData);
         if (!(tokenValue > 0)) return {value, valid: false};
         value += guildTokenCount * tokenValue;
       }
@@ -1002,28 +1487,27 @@ export const buildScoreNewCalculators = {
     return {value, valid: true};
   },
 
-  // 公会神龛逐项明细：每个已激活公会增益一行（生效等级取 min(个人增益, 公会神龛等级)），
+  // 公会神龛逐项明细：每个已激活公会增益一行，按角色已解锁增益等级展示，
   // 供评分明细浮层展示。
-  _calculateV26ShrineDetails(cardData, clientData, context = {cache: new Map(), visited: new Set()}) {
+  _calculateV26ShrineDetails(cardData, clientData, _context = {cache: new Map(), visited: new Set()}) {
+    if (cardData.shrineAvailable === false) return {battle: [], skilling: []};
     const levels = cardData.characterGuildBuffMap;
     const details = Object.values(clientData.guildBuffDetailMap || {});
     if (!levels || typeof levels !== 'object' || !details.length) return {battle: [], skilling: []};
-    const buildingLevels = cardData.guildBuildingLevelMap || {};
     const out = {battle: [], skilling: []};
     for (const detail of details) {
       const guildBuffHrid = detail?.guildBuffHrid ?? detail?.hrid;
       if (!guildBuffHrid) continue;
       const buffLevel = this._v26GuildBuffLevel(guildBuffHrid, levels);
       if (!buffLevel) continue;
-      const shrineLevel = Number(buildingLevels?.[detail?.shrineHrid]) || 0;
       if (typeof detail?.isCombat !== 'boolean') continue;
-      const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context);
+      const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, clientData);
       if (!result.valid || !(result.value > 0)) continue;
       out[detail.isCombat ? 'battle' : 'skilling'].push({
         hrid: guildBuffHrid,
         // 官方 UI 用 guildShrineNames.<神龛hrid> 显示名称（游戏无独立公会增益名称键）。
         shrineHrid: detail.shrineHrid,
-        level: shrineLevel > 0 ? Math.min(buffLevel, shrineLevel) : buffLevel,
+        level: buffLevel,
         value: result.value / 1_000_000
       });
     }
@@ -1032,15 +1516,14 @@ export const buildScoreNewCalculators = {
 
   // 公会神龛分数（MWITools v26.4.14 起计入着装评分）：按公会 Buff 等级累加每级
   // 代币与信用成本，战斗/生活按 Buff 类型分组；任一组数据不可估值时该组为 null 不计入。
-  // 生效等级按游戏规则（renderGuildBuffModal 的 Math.min(o, r)）取角色已升级等级与
-  // 公会神龛等级（guildBuildingLevelMap 中对应神龛建筑）的较小值；资料场景无公会建筑
-  // 数据时直接用角色等级。代币与信用按 MWITools getGuildShrineValues 的完整折算链估值。
-  _v26GuildShrineScores(cardData, clientData, context = {cache: new Map(), visited: new Set()}) {
+  // MWITools v26.4.28 的 getGuildShrineValues 直接使用角色已解锁增益等级，
+  // 不按 guildBuildingLevelMap 的神龛建筑等级截断。代币与信用按其完整折算链估值。
+  _v26GuildShrineScores(cardData, clientData, _context = {cache: new Map(), visited: new Set()}) {
+    if (cardData.shrineAvailable === false) return {battle: null, skilling: null};
     const levels = cardData.characterGuildBuffMap;
     if (!levels || typeof levels !== 'object') return {battle: null, skilling: null};
     const details = Object.values(clientData.guildBuffDetailMap || {});
     if (!details.length) return {battle: null, skilling: null};
-    const buildingLevels = cardData.guildBuildingLevelMap || {};
     const values = {battle: 0, skilling: 0};
     const valid = {battle: true, skilling: true};
     for (const detail of details) {
@@ -1051,8 +1534,7 @@ export const buildScoreNewCalculators = {
       if (typeof detail?.isCombat !== 'boolean') return {battle: null, skilling: null};
       const group = detail.isCombat ? 'battle' : 'skilling';
       if (!valid[group]) continue;
-      const shrineLevel = Number(buildingLevels?.[detail?.shrineHrid]) || 0;
-      const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, shrineLevel, clientData, context);
+      const result = this._calculateV26GuildShrineBuffValue(detail, buffLevel, clientData);
       if (!result.valid) {
         valid[group] = false;
         continue;

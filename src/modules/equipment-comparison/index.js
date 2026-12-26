@@ -4,7 +4,7 @@ import {EQUIPMENT_COMPARISON_PRESET_GROUPS, EQUIPMENT_COMPARISON_PRESETS} from '
 const equipmentComparisonFormatters = {
   getItemIconHref(feature, itemHrid) {
     const {utils} = feature.ctx;
-    const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.f58c9476.svg';
+    const sprite = utils.getSpriteUrl('items') || '/static/media/items_sprite.98a5518f.svg';
     return `${sprite}#${utils.substrLastSlash(itemHrid)}`;
   },
 

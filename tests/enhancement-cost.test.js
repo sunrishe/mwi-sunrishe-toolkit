@@ -141,7 +141,7 @@ test('只列可强化装备，并识别普通物品与精炼物品的双线关�
   const calculator = new Calculator(createMarketService());
 
   const items = calculator.getEnhanceableItems();
-  assert.equal(items.length, 532);
+  assert.equal(items.length, 550);
   assert.ok(items.every((item) => item.detail.enhancementCosts.length > 0));
 
   assert.deepEqual(plain(calculator.getLineInfo(HOOD)), {normalHrid: HOOD, refinedHrid: HOOD_REFINED});
@@ -158,7 +158,7 @@ test('精炼动作按基础物品建索引，碎片数量与保留强化等级�
   const calculator = new Calculator(createMarketService());
 
   const recipes = calculator.getRefinementRecipeMap();
-  assert.equal(recipes.size, 38);
+  assert.equal(recipes.size, 46);
   assert.deepEqual(plain(calculator.getRefinementRecipe(HOOD).inputs), [
     {itemHrid: SHARD, count: 100}
   ]);
@@ -174,7 +174,7 @@ test('解精炼详情取自官方数据：拆回基础物品并拿回一半碎�
   const calculator = new Calculator(createMarketService());
 
   const map = calculator.getUnrefineMap();
-  assert.equal(map.size, 38);
+  assert.equal(map.size, 46);
   assert.deepEqual(plain(map.get(HOOD_REFINED)), {baseItemHrid: HOOD, shardHrid: SHARD, shardCount: 50});
   // 300 碎片档的精炼物品返还 150 个。
   assert.equal(map.get('/items/chaotic_flail_refined').shardCount, 150);
@@ -547,7 +547,7 @@ test('碎片净额结算：解精炼拿回的碎片先顶后面精炼的量，�
   assertStepsMatch(direct.routePlan, direct.bestKey);
 });
 
-test('用已有装备当垫子：手上的 +11 直接当垫子比卖掉再自己做更省（真实快照）', () => {
+test('真实快照按最新价格比较：买普通 +13 再精炼比直接买 ★+13 或用 +11 当垫子更省', () => {
   const Calculator = loadCalculator();
   const calculator = new Calculator(createMarketService(marketplace.marketData));
 
@@ -558,30 +558,35 @@ test('用已有装备当垫子：手上的 +11 直接当垫子比卖掉再自己
     existingLevel: 11
   });
   assert.equal(result.status, 'ok');
-  assert.equal(result.bestKey, 'pad');
-  // 买 ★+12（自动取 1100M）+ 手上的普通 +11 当垫子 + 镜子（自动取 640M）。
-  assert.equal(result.bestCost, 1100000000 + 640000000);
+  assert.equal(result.bestKey, 'self');
+  // 买普通 +13（1740M）+ 90 个精炼碎片（1.896M）并卖掉 +11（448M 到手 430.08M）。
+  const selfGross = 1740000000 + 90 * 1896000;
+  assert.equal(result.bestCost, selfGross - sellNet(448000000));
   assert.deepEqual(
     plain(
       result.route.map((step) => [
-        step.type, step.level, step.padIsHeld === true
+        step.type, step.level
       ])
     ),
     [
       [
-        'keep', 11, false
+        'sell', 11
       ], [
-        'buy', 12, false
+        'buy', 13
       ], [
-        'mirror', 13, true
+        'refine', 13
       ]
     ]
   );
-  // 卖掉已有装备后自己做要贵一点（2026 快照：2.298B − 535.68M）。
+  // 普通 +13 自制后精炼 90 个碎片，比直接买 ★+13（2120M）便宜。
   const self = result.plans.find((plan) => plan.key === 'self');
-  assert.equal(self.gross, 1100000000 + 558000000 + 640000000);
-  assert.equal(self.cost, self.gross - sellNet(558000000));
-  assert.ok(self.cost > result.bestCost);
+  assert.equal(self.gross, selfGross);
+  assert.equal(self.cost, self.gross - sellNet(448000000));
+  assert.equal(self.cost, result.bestCost);
+  // 买 ★+12（自动取 980M）把已有 +11 当垫子 + 镜子（自动取 586M）已经不再是新行情下的最优。
+  const pad = result.plans.find((plan) => plan.key === 'pad');
+  assert.equal(pad.cost, 980000000 + 586000000);
+  assert.ok(pad.cost > result.bestCost);
   result.plans.filter((plan) => Number.isFinite(plan.cost)).forEach((plan) => assertStepsMatch(plan, plan.key));
 });
 
@@ -668,13 +673,13 @@ test('路线里不做中途卖出再买入：买卖价差不会被当成可重�
   assert.equal(self.cost, direct.bestCost);
   assert.equal(self.steps.filter((step) => step.type === 'sell').length, 1);
 
-  // 真实快照：普通 +6 → +13 的最便宜路线是「卖掉已有装备、买 +12 与 +11 垫子、加镜子」，不含任何换手套利步。
+  // 真实快照：普通 +6 → +13 的最便宜路线是直接卖掉 +6 再买 +13，不含任何换手套利步。
   const snapshot = new Calculator(createMarketService(marketplace.marketData));
   const result = select(snapshot, {targetHrid: HOOD, targetLevel: 13, existingHrid: HOOD, existingLevel: 6});
-  assert.equal(result.bestKey, 'self');
-  assert.equal(result.bestCost, 940000000 + 558000000 + 640000000 - sellNet(81000000));
+  assert.equal(result.bestKey, 'direct');
+  assert.equal(result.bestCost, 1740000000 - sellNet(79500000));
   assert.deepEqual(plain(result.route.map((step) => step.type)), [
-    'sell', 'buy', 'buy', 'mirror'
+    'sell', 'buy'
   ]);
   assert.equal(result.route.filter((step) => step.type === 'sell').length, 1);
   assertStepsMatch(result.routePlan, result.bestKey);
@@ -725,10 +730,10 @@ test('视图渲染：目标在前、已有装备在后，画出汇总、方案�
   assert.ok(targetIndex >= 0 && existingIndex > targetIndex, '目标装备应排在已有装备之前');
   // 模板渲染器在测试里是字符串拼接，文案键原样保留，金额按 C<数值> 标记。
   assert.match(html, /Acrobatic Hood/);
-  // 2026 快照：卖掉 +6（到手 77.76M）直接买 +7（90.2M），净花费 12.44M。
+  // 2026-12 快照：卖掉 +6（到手 76.32M）直接买 +7（85.5M），净花费 9.18M。
   assert.match(html, /enhancementCostStepSellOp/);
-  assert.match(html, /C-77760000/);
-  assert.match(html, /C12440000/);
+  assert.match(html, /C-76320000/);
+  assert.match(html, /C9180000/);
   // 汇总、全部方案、逐级表的三个区块与关键文案。
   assert.match(html, /enhancementCostBestPlan/);
   assert.match(html, /enhancementCostPlansTitle/);
@@ -781,7 +786,7 @@ test('视图渲染：已有装备面板只列「不用 / 目标物品 / 它的�
   // 目标面板（全部装备）仍带类型过滤与搜索框，已有装备面板不带。
   feature.selectTargetItem(HOOD);
   feature.openPicker('target');
-  assert.equal(feature.getPickerOptions().length, 532);
+  assert.equal(feature.getPickerOptions().length, 550);
   feature.openPicker('existing');
   assert.equal(feature.getPickerOptions().length, 2);
   assert.equal(feature.getPickerOptions()[0].noItem, true);

@@ -1,9 +1,10 @@
-// 评分明细装备行固定顺序：主手、副手、头部、身体、腿部、手部、脚部、袋子、背部、
+// 评分明细装备行固定顺序：主手、副手、头部、身体、腿部、手部、脚部、腰带、袋子、背部、
 // 项链、戒指、耳环、护符；双手武器随主手槽位，官方未列出的饰品槽排护符之后，未知位置排最后。
 const SCORE_DETAIL_SLOT_ORDER = [
   '/item_locations/main_hand', '/item_locations/two_hand', '/item_locations/off_hand', '/item_locations/head', '/item_locations/body',
-  '/item_locations/legs', '/item_locations/hands', '/item_locations/feet', '/item_locations/pouch', '/item_locations/back',
-  '/item_locations/neck', '/item_locations/ring', '/item_locations/earrings', '/item_locations/charm', '/item_locations/trinket'
+  '/item_locations/legs', '/item_locations/hands', '/item_locations/feet', '/item_locations/belt', '/item_locations/pouch',
+  '/item_locations/back', '/item_locations/neck', '/item_locations/ring', '/item_locations/earrings', '/item_locations/charm',
+  '/item_locations/trinket'
 ];
 
 // 生活工具槽位顺序：按官方技能顺序（skillDetailMap 的 sortIndex）排列，即
@@ -463,16 +464,26 @@ export class CharacterCardBuildScoreRenderer {
       if (classification.isTool) toolItems.push(row);
       else if (classification.isSkilling) skillingItems.push(row);
     });
-    // 技能行：与聚合口径一致（有已装备技能时只列已装备），按槽位顺序排列。
+    // 技能行：与聚合口径一致，按槽位顺序排列。着装评分使用新的 _getScoreAbilities
+    // （显式 equippedAbilities 为空时不回退到已学技能）；旧版战力分沿用原回退口径。
+    const useNewAbilitySource = useNewBuildScore && typeof buildScoreService._getScoreAbilities === 'function';
+    const abilitySource = useNewAbilitySource
+      ? buildScoreService._getScoreAbilities(cardData)
+      : cardData.abilities || [];
     const allAbilities = [
-      ...(cardData.abilities || [])
+      ...abilitySource
     ].sort(
       (left, right) =>
         (Number(left.slotNumber) || 0) - (Number(right.slotNumber) || 0) ||
         String(left.abilityHrid).localeCompare(String(right.abilityHrid))
     );
     const equippedAbilities = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
-    const abilityRows = (equippedAbilities.length ? equippedAbilities : allAbilities).flatMap((ability) => {
+    const shownAbilities = useNewAbilitySource
+      ? allAbilities
+      : equippedAbilities.length
+        ? equippedAbilities
+        : allAbilities;
+    const abilityRows = shownAbilities.flatMap((ability) => {
       const value = itemScores.abilities[`${ability.abilityHrid}::${Number(ability.level || 0)}`];
       return value == null ? [] : [
             {name: abilityLabel(ability.abilityHrid, ability.level), value}
@@ -717,6 +728,7 @@ export class CharacterCardEquipmentRenderer {
       '/item_locations/legs': {row: 3, col: 2},
       '/item_locations/pouch': {row: 3, col: 3},
       '/item_locations/feet': {row: 4, col: 2},
+      '/item_locations/belt': {row: 4, col: 3},
       '/item_locations/neck': {row: 1, col: 5},
       '/item_locations/earrings': {row: 2, col: 5},
       '/item_locations/ring': {row: 3, col: 5},

@@ -661,6 +661,11 @@ const dataHubClientDataMethods = {
 };
 
 // data-hub-character-data
+const ACTION_TYPE_BUFF_SOURCE_KEYS = Object.freeze([
+  'mooPassActionTypeBuffsMap', 'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap',
+  'consumableActionTypeBuffsMap', 'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap'
+]);
+
 const dataHubCharacterDataMethods = {
   updateCharacterData(data, source) {
     if (!data || typeof data !== 'object') return false;
@@ -757,6 +762,17 @@ const dataHubCharacterDataMethods = {
       raw[field] = value;
       changed.push(field);
     };
+    // 官方按来源分别推送这些行动增益快照；评分投影必须使用同一份权威数据，
+    // 否则切换装备、MooPass、成就、消耗品或个人增益后仍会沿用旧效率与速度。
+    for (const field of ACTION_TYPE_BUFF_SOURCE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(message, field)) replace(field, message[field] ?? {});
+    }
+    if (Object.prototype.hasOwnProperty.call(message, 'equipmentTaskActionBuffs')) {
+      replace(
+        'equipmentTaskActionBuffs',
+        Array.isArray(message.equipmentTaskActionBuffs) ? message.equipmentTaskActionBuffs : []
+      );
+    }
 
     if (type === 'character_updated' && message.character) replace('character', message.character);
     if (type === 'character_info_updated' && message.characterInfo) replace('characterInfo', message.characterInfo);
@@ -828,6 +844,34 @@ const dataHubCharacterDataMethods = {
     }
     if (this.mergeCharacterArray('characterAbilities', message.endCharacterAbilities, (item) => item?.abilityHrid)) {
       changed.push('characterAbilities');
+    }
+    const questUpdates = message.endCharacterQuests ?? message.characterQuests;
+    if (Array.isArray(questUpdates) && questUpdates.length) {
+      const getQuestId = (quest) => quest?.id ?? quest?.characterQuestID ?? quest?.characterQuestId;
+      const quests = [
+        ...(Array.isArray(raw.characterQuests) ? raw.characterQuests : [])
+      ];
+      for (const update of questUpdates) {
+        if (!update || typeof update !== 'object') continue;
+        const questId = getQuestId(update);
+        const index = questId == null ? -1 : quests.findIndex((quest) => getQuestId(quest) === questId);
+        const status = String(update.status ?? '').toLowerCase();
+        if (
+          update.isClaimed ||
+          update.claimed ||
+          update.isDeleted ||
+          update.deleted ||
+          update.isDiscarded ||
+          status.includes('claimed') ||
+          status.includes('discarded')
+        ) {
+          if (index >= 0) quests.splice(index, 1);
+          continue;
+        }
+        if (index >= 0) quests[index] = {...quests[index], ...update};
+        else quests.push({...update});
+      }
+      replace('characterQuests', quests);
     }
     if (
       type === 'achievements_updated' &&

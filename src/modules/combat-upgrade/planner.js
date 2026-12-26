@@ -1,6 +1,6 @@
 // combat-upgrade-planner
 // 战斗升级里程碑：低于 119 级取下一个 10 的整数倍等级、119 级起取下一个 5 的整数倍等级（用户口径）；
-// 算出的等级超过 200 时没有下一个大等级。
+// 算出的等级正好是下一级时再往后推一个档位，最终封顶 200；只有当前已是 200 级时没有下一个大等级。
 const MILESTONE_LOW_LEVEL_LIMIT = 119;
 const MILESTONE_LOW_LEVEL_STEP = 10;
 const MILESTONE_HIGH_LEVEL_STEP = 5;
@@ -26,12 +26,14 @@ export class CombatUpgradePlanner {
     return 'flexible';
   }
 
-  // 下一个大等级；超过 200 级返回 null，调用方据此隐藏「Lv 等级」两行。
+  // 下一个大等级；当前已满 200 级时返回 null，调用方据此隐藏「Lv 等级」两行。
   getMilestoneLevel(level) {
     const safeLevel = Math.max(0, Math.floor(Number(level) || 0));
+    if (safeLevel >= MAX_SKILL_LEVEL) return null;
     const step = safeLevel < MILESTONE_LOW_LEVEL_LIMIT ? MILESTONE_LOW_LEVEL_STEP : MILESTONE_HIGH_LEVEL_STEP;
-    const nextLevel = (Math.floor(safeLevel / step) + 1) * step;
-    return nextLevel <= MAX_SKILL_LEVEL ? nextLevel : null;
+    let nextLevel = (Math.floor(safeLevel / step) + 1) * step;
+    if (nextLevel === safeLevel + 1) nextLevel += step;
+    return Math.min(nextLevel, MAX_SKILL_LEVEL);
   }
 
   // 技能状态解析器：没有解析器时读自己（实时角色数据），传入时用外部快照（队友的名片缓存等级）。

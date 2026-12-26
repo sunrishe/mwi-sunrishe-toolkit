@@ -45,7 +45,7 @@ export const combatUpgradeBattleEntry = {
 
   mountIcon(feature, button) {
     const {TemplateRenderer, utils} = feature.ctx;
-    const sprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+    const sprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
     TemplateRenderer.render(
       () => TemplateRenderer.html`<svg aria-hidden="true"><use href=${sprite + '#experience'}></use></svg>`,
       button

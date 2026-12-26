@@ -46,6 +46,7 @@ const DataHub = {
       actionNameToHrid: buildActionNameIndex(clientData.actionDetailMap)
     }
   },
+  characterData: {raw: characterData, updatedAt: Date.now()},
   initClientDataFromCache() {
     return true;
   }
@@ -103,6 +104,39 @@ function loadBuildLoadoutCardData(rawOverride = null) {
 }
 
 const buildLoadoutCardData = loadBuildLoadoutCardData();
+
+function loadCardDataAdapters(rawOverride = null) {
+  const context = {
+    DataHub: {
+      characterData: {raw: rawOverride || characterData, updatedAt: Date.now()},
+      getSharableCharacter() {
+        return null;
+      },
+      getBattleUnit() {
+        return null;
+      }
+    },
+    i18n: {
+      t(key) {
+        return key;
+      }
+    },
+    utils: {
+      substrLastSlash(value) {
+        return String(value).split('/').pop();
+      }
+    }
+  };
+  return vm.runInNewContext(
+    `${readVmSource('src/modules/character-card/data.js')}
+        const CardDataAdapter = createCharacterCardDataAdapter({DataHub, i18n, utils});
+        ({
+            fromCharacterData: CardDataAdapter.fromCharacterData.bind(CardDataAdapter),
+            fromProfile: CardDataAdapter.fromProfile.bind(CardDataAdapter)
+        });`,
+    context
+  );
+}
 
 test('配装名片勾选“使用最高强化等级”时取库存与已穿戴中的最高强化', () => {
   const raw = {
@@ -242,18 +276,24 @@ function loadLifeCardHelpers() {
 const lifeCardHelpers = loadLifeCardHelpers();
 
 function createMarketService({withoutPhiMirror = false} = {}, marketValues = {}) {
+  const marketData = withoutPhiMirror
+    ? {...marketPayload.marketData, '/items/philosophers_mirror': undefined}
+    : marketPayload.marketData;
+  const marketItemValues = withoutPhiMirror ? {...marketValues, '/items/philosophers_mirror': undefined} : marketValues;
   return {
-    marketData: marketPayload.marketData,
+    marketData,
+    marketItemValues,
     marketTimestamp: marketPayload.timestamp,
     load() {
       return Promise.resolve(marketPayload);
     },
     getMarketRow(itemHrid, level = 0) {
-      if (withoutPhiMirror && itemHrid === '/items/philosophers_mirror') return null;
       return this.marketData?.[itemHrid]?.[String(level)] || null;
     },
     getMarketValue(itemHrid, level = 0) {
-      const value = Number(marketValues?.[itemHrid]?.[level] ?? marketValues?.[itemHrid]?.[String(level)] ?? 0);
+      const value = Number(
+        this.marketItemValues?.[itemHrid]?.[level] ?? this.marketItemValues?.[itemHrid]?.[String(level)] ?? 0
+      );
       return Number.isFinite(value) && value > 0 ? value : 0;
     }
   };
@@ -291,6 +331,12 @@ function loadBuildScoreDetailRenderer() {
         const location = String(item.itemLocationHrid || '');
         if (location.endsWith('_tool')) return {isTool: true, isCombat: false, isSkilling: true};
         return {isTool: false, isCombat: true, isSkilling: false};
+      },
+      _getScoreAbilities(cardData) {
+        const allAbilities = Array.isArray(cardData?.abilities) ? cardData.abilities : [];
+        if (Array.isArray(cardData?.equippedAbilities)) return cardData.equippedAbilities;
+        const slotted = allAbilities.filter((ability) => Number(ability.slotNumber) > 0);
+        return slotted.length ? slotted : allAbilities;
       }
     },
     getAbilityDisplayNames(abilityHrid) {
@@ -409,6 +455,7 @@ test('评分明细按固定顺序排列：装备按位置、技能按槽位、�
       '/items/mst_sword::5::/item_locations/main_hand': 100,
       '/items/mst_helmet::0::/item_locations/head': 20,
       '/items/mst_boots::0::/item_locations/feet': 5,
+      '/items/mst_belt::0::/item_locations/belt': 3,
       '/items/holy_brush::5::/item_locations/milking_tool': 10,
       '/items/mst_hammer::0::/item_locations/cheesesmithing_tool': 8
     },
@@ -440,10 +487,15 @@ test('评分明细按固定顺序排列：装备按位置、技能按槽位、�
           itemLocationHrid: '/item_locations/head',
           enhancementLevel: 0
         }, {
+          itemHrid: '/items/mst_belt',
+          itemLocationHrid: '/item_locations/belt',
+          enhancementLevel: 0
+        }, {
           itemHrid: '/items/mst_hammer',
           itemLocationHrid: '/item_locations/cheesesmithing_tool',
           enhancementLevel: 0
-        }, {itemHrid: '/items/holy_brush', itemLocationHrid: '/item_locations/milking_tool', enhancementLevel: 5}
+        },
+        {itemHrid: '/items/holy_brush', itemLocationHrid: '/item_locations/milking_tool', enhancementLevel: 5}
       ]
     },
     abilities: [
@@ -467,9 +519,11 @@ test('评分明细按固定顺序排列：装备按位置、技能按槽位、�
   const swordIndex = battleHtml.indexOf('mst sword +5');
   const headIndex = battleHtml.indexOf('mst helmet');
   const bootsIndex = battleHtml.indexOf('mst boots');
+  const beltIndex = battleHtml.indexOf('mst belt');
   assert.ok(swordIndex >= 0, '战斗组应包含主手装备行');
   assert.ok(headIndex > swordIndex, '头部装备应排在主手装备之后');
   assert.ok(bootsIndex > headIndex, '脚部装备应排在头部装备之后');
+  assert.ok(beltIndex > bootsIndex, '腰带装备应排在脚部装备之后');
   // 技能行按槽位顺序：1 槽（icebolt）在 2 槽（fireball）之前。
   const iceboltIndex = battleHtml.indexOf('/abilities/icebolt Lv.3');
   const fireballIndex = battleHtml.indexOf('/abilities/fireball Lv.4');
@@ -750,11 +804,13 @@ test('生活名片按官方顺序分开展示 10 个工具位、生活等级和�
     equipment: player.equipment.filter((item) => item.itemLocationHrid !== '/item_locations/milking_tool')
   });
   const progressionHTML = lifeCardHelpers.generateLifeProgressionPanel(cardData, player);
+  const milkingLevel = characterData.characterSkills.find((skill) => skill.skillHrid === '/skills/milking')?.level;
+  assert.ok(milkingLevel > 0, '测试角色应有挤奶等级');
   assert.equal((toolsHTML.match(/class="mst-life-tool-slot"/g) || []).length, 10);
   assert.match(toolsHTML, /Item_itemContainer__x7kH1/);
   assert.match(toolsHTML, /Item_item__2De2O/);
   assert.doesNotMatch(toolsHTML, /mst-life-tool-skill-level/);
-  assert.doesNotMatch(toolsHTML, /Lv\.92/);
+  assert.doesNotMatch(toolsHTML, new RegExp(`Lv\\.${milkingLevel}`));
   assert.doesNotMatch(toolsWithEmptySlotHTML, /ItemSelector_empty__2GVYD/);
   assert.doesNotMatch(toolsWithEmptySlotHTML, /ItemSelector_emptySlot__1ns6h/);
   assert.match(toolsWithEmptySlotHTML, /Item_name__2C42x/);
@@ -762,7 +818,7 @@ test('生活名片按官方顺序分开展示 10 个工具位、生活等级和�
   assert.doesNotMatch(toolsWithEmptySlotHTML, />空</);
   assert.equal((progressionHTML.match(/class="mst-life-level-row"/g) || []).length, 10);
   assert.equal((progressionHTML.match(/class="mst-life-house-row"/g) || []).length, 10);
-  assert.match(progressionHTML, /Lv\.92/);
+  assert.match(progressionHTML, new RegExp(`Lv\\.${milkingLevel}`));
   assert.match(progressionHTML, /\/house_rooms\/dairy_barn/);
 });
 
@@ -835,6 +891,232 @@ test('新旧版战力分可切换且新版按 MWITools 口径返回战斗/生活
   assert.ok(
     Math.abs(hidden.battle.total - (hidden.battle.house + hiddenBattleShrine)) < 1e-9,
     '隐藏装备时战斗总分应等于房屋加神龛'
+  );
+});
+
+test('自身名片评分只使用已装备技能，未装备时不回退全部已学技能', () => {
+  const raw = {
+    ...characterData,
+    combatUnit: {...characterData.combatUnit, combatAbilities: []}
+  };
+  const cardData = loadCardDataAdapters(raw).fromCharacterData(raw);
+  assert.ok(cardData.abilities.length > 0, '技能选择数据仍应保留全部已学技能');
+  assert.deepEqual(Array.from(cardData.equippedAbilities), [], '评分输入不应包含未装备技能');
+
+  const score = new BuildScoreService(createMarketService())._calculateNew(
+    {
+      ...cardData,
+      player: {equipment: []},
+      characterHouseRoomMap: {},
+      characterGuildBuffMap: {},
+      shrineAvailable: false
+    },
+    clientData,
+    false
+  );
+  assert.equal(score.battle.abilities, 0, '没有已装备技能时技能分应为 0');
+  const service = new BuildScoreService(createMarketService());
+  const cardWithoutEquipped = {
+    ...cardData,
+    player: {equipment: []},
+    characterHouseRoomMap: {},
+    characterGuildBuffMap: {},
+    shrineAvailable: false
+  };
+  assert.deepEqual(
+    Object.keys(service._calculateNewItemScores(cardWithoutEquipped, clientData).abilities),
+    [],
+    '没有已装备技能时单物品技能评分不应包含已学技能'
+  );
+});
+
+test('没有已装备技能时评分明细不列已学技能', () => {
+  const renderer = loadBuildScoreDetailRenderer();
+  const cardData = {
+    player: {equipment: []},
+    abilities: [
+      {abilityHrid: '/abilities/fireball', level: 4, slotNumber: 2}
+    ],
+    equippedAbilities: [],
+    characterHouseRoomMap: {}
+  };
+  const groups = renderer.buildScoreDetailGroups({
+    cardData,
+    score: {
+      battle: {total: 0, house: 0, abilities: 0, equipment: 0, shrine: null},
+      skilling: {total: 0, house: 0, tools: 0, equipment: 0, shrine: null, available: true},
+      equipmentHidden: false,
+      newVersion: true
+    },
+    itemScores: {
+      items: {},
+      abilities: {'/abilities/fireball::4': 2},
+      houses: {},
+      shrines: {battle: [], skilling: []}
+    },
+    useNewBuildScore: true
+  });
+  assert.ok(groups.every((group) => !group.html.includes('/abilities/fireball Lv.4')));
+});
+
+test('资料名片没有 guildId 时不计算公会神龛，即使存在增益等级数据', () => {
+  const profile = {
+    characterName: 'tester',
+    timestamp: 1,
+    profile: {
+      equippedAbilities: [],
+      wearableItemMap: {},
+      characterHouseRoomMap: {},
+      guildBuffLevelMap: characterData.characterGuildBuffMap
+    }
+  };
+  const cardData = loadCardDataAdapters().fromProfile(profile);
+  assert.equal(cardData.shrineAvailable, false);
+  const service = new BuildScoreService(createMarketService());
+  const scores = service._v26GuildShrineScores(cardData, clientData);
+  assert.equal(scores.battle, null);
+  assert.equal(scores.skilling, null);
+  const details = service._calculateV26ShrineDetails(cardData, clientData);
+  assert.equal(details.battle.length, 0);
+  assert.equal(details.skilling.length, 0);
+});
+
+test('装备估值冻结首次资产行情，房屋与技能仍读取实时公平价值', () => {
+  const service = new BuildScoreService(
+    createMarketService({}, {'/items/acrobatic_hood': {0: 888888}, '/items/fireball': {0: 1000}})
+  );
+  const item = {
+    itemHrid: '/items/acrobatic_hood',
+    itemLocationHrid: '/item_locations/head',
+    enhancementLevel: 0,
+    count: 1
+  };
+  assert.equal(service._getItemValue(item, clientData), 888888);
+  service.marketService.marketItemValues = {
+    '/items/acrobatic_hood': {0: 999999},
+    '/items/fireball': {0: 2000}
+  };
+  assert.equal(service._getItemValue(item, clientData), 888888, '装备应继续使用首次资产快照');
+  assert.equal(service._fairValue('/items/acrobatic_hood'), 999999, '实时公平价值应读取更新后的行情');
+  assert.equal(
+    service._calculateV26AbilityCost({abilityHrid: '/abilities/fireball', level: 1}, clientData),
+    2000,
+    '技能评分应读取更新后的实时行情'
+  );
+});
+
+test('评分缓存只在当前输入版本内复用，失效后同一名片数据也会重新计算', async () => {
+  const service = new BuildScoreService(createMarketService());
+  const data = createCardData('actual');
+  const first = service.calculate(data, true);
+  const reused = service.calculate(data, true);
+  assert.equal(first, reused, '输入未变化时应复用同一次计算');
+  await first;
+
+  service.invalidateScoreCache();
+  const refreshed = service.calculate(data, true);
+  assert.notEqual(first, refreshed, '行动增益、任务或行情变化后必须重新计算');
+  await refreshed;
+  assert.equal(service.isScoreInputField('equipmentTaskActionBuffs'), true);
+  assert.equal(service.isScoreInputField('characterQuests'), true);
+  assert.equal(service.isScoreInputField('characterGuildBuffMap'), true);
+  for (const field of [
+    'mooPassActionTypeBuffsMap', 'communityActionTypeBuffsMap', 'houseActionTypeBuffsMap', 'guildActionTypeBuffsMap', 'achievementActionTypeBuffsMap',
+    'consumableActionTypeBuffsMap', 'equipmentActionTypeBuffsMap', 'personalActionTypeBuffsMap'
+  ]) {
+    assert.equal(service.isScoreInputField(field), true, `${field} 应使评分缓存失效`);
+  }
+});
+
+test('实际样例装备分与 MWITools v26.4.28 一致', () => {
+  const service = new BuildScoreService(createMarketService());
+  const scores = service._calculateGearScores(createCardData('actual'), clientData);
+  // 基准值由 MWITools v26.4.28 的 calculateGearScores 使用同一份角色与行情数据计算。
+  assert.equal(service.v26EnhancementProfile.playerLevel, 148);
+  assert.equal(service.v26EnhancementProfile.tool.enhancementLevel, 18);
+  assert.equal(scores.combatEquipment, 23261.91703129555);
+  assert.equal(scores.skillingTools, 30.3521318209748);
+  assert.equal(scores.skillingEquipment, 5875.001);
+});
+
+test('精炼与 charm 估值按当前茶槽投影工匠减料和茶消耗', () => {
+  const service = new BuildScoreService(createMarketService());
+  const tailoringProjection = service._v26ProjectProductionAction(
+    '/actions/tailoring/magicians_hat_refined',
+    clientData
+  );
+  assert.ok(tailoringProjection, '裁缝精炼应能生成生产投影');
+  assert.ok(
+    Math.abs(tailoringProjection.inputs[0].effectiveCount - 100 * (1 - 0.110058)) < 1e-9,
+    '工匠茶与暴饮之囊应按当前茶槽把 100 个精炼碎片减到 88.9942 个'
+  );
+  assert.equal(tailoringProjection.teaInputs.length, 3, '三格饮料都应计入精炼茶消耗');
+
+  const richRaw = structuredClone(characterData);
+  richRaw.consumableActionTypeBuffsMap = {
+    '/action_types/tailoring': [
+      {
+        typeHrid: '/buff_types/artisan',
+        flatBoost: 0.2,
+        ratioBoost: 0
+      }
+    ]
+  };
+  service.ctx = {
+    ...service.ctx,
+    DataHub: {characterData: {raw: richRaw}}
+  };
+  const authoritativeProjection = service._v26ProjectProductionAction(
+    '/actions/tailoring/magicians_hat_refined',
+    clientData
+  );
+  assert.ok(
+    Math.abs(authoritativeProjection.inputs[0].effectiveCount - 80) < 1e-9,
+    '已有官方行动增益时应使用权威工匠减料 20%，不能再叠加茶面值'
+  );
+});
+
+test('任务装备增益只对进行中的随机行动任务生效', () => {
+  const service = new BuildScoreService(createMarketService());
+  const detail = clientData.actionDetailMap['/actions/tailoring/magicians_hat_refined'];
+  const taskBuff = {typeHrid: '/buff_types/artisan', flatBoost: 0.2};
+  const activeTask = {
+    category: '/quest_category/random_task',
+    type: '/quest_type/action',
+    actionHrid: detail.hrid,
+    status: '/quest_status/in_progress'
+  };
+  const raw = (quest) => ({
+    characterQuests: [
+      quest
+    ],
+    equipmentTaskActionBuffs: [
+      taskBuff
+    ]
+  });
+
+  assert.equal(service._v26ActionBuffs(detail, raw(activeTask)).length, 1);
+  for (const quest of [
+    {
+      ...activeTask,
+      status: '/quest_status/claimed'
+    }, {...activeTask, status: '/quest_status/completed'}, {
+      ...activeTask,
+      status: '/quest_status/discarded'
+    }, {...activeTask, status: '/quest_status/new'}, {
+      ...activeTask,
+      category: '/quest_category/tutorial'
+    },
+    {
+      ...activeTask,
+      type: '/quest_type/monster'
+    }
+  ]) {
+    assert.equal(service._v26ActionBuffs(detail, raw(quest)).length, 0);
+  }
+  assert.equal(
+    service._v26ActionBuffs(detail, raw({...activeTask, actionHrid: '/actions/tailoring/dragon_belt'})).length,
+    0
   );
 });
 
@@ -944,6 +1226,61 @@ test('强化装备估值按 MWITools v26 口径：与公平价值偏差不超过
   assert.equal(service._getItemValue(plainBoots, clientData), service._fairValue(boots.itemHrid, 0));
 });
 
+test('地下城商店代币与无市场价装备按 MWITools v26.4.28 兜底', () => {
+  const service = new BuildScoreService(createMarketService());
+  const context = {cache: new Map(), visited: new Set()};
+  // Enchanted Token 按兑换 Bishops Scroll 的收益折算：7.9M / 2000 = 3950。
+  assert.equal(service._v26ShopCurrencyValue('/items/enchanted_token', clientData), 3950);
+  // 星座神殿新增的 Constellation Token 也按官方商店兑换链估值，不能因硬编码代币清单漏掉。
+  const constellationClientData = {
+    ...clientData,
+    shopItemDetailMap: {
+      '/shop_items/taurus_horn': clientData.shopItemDetailMap['/shop_items/taurus_horn']
+    },
+    taskShopItemDetailMap: {},
+    labyrinthShopItemDetailMap: {}
+  };
+  const constellationService = new BuildScoreService(createMarketService({}, {'/items/taurus_horn': {0: 30_000_000}}));
+  assert.equal(
+    constellationService._v26ShopCurrencyValue('/items/constellation_token', constellationClientData),
+    10_000
+  );
+  assert.equal(
+    constellationService._v26AssetValue('/items/constellation_token', 0, constellationClientData, {
+      cache: new Map(),
+      visited: new Set()
+    }),
+    10_000
+  );
+  // Enchanted Cloak 商店成本 = 27000 × 3950；+2 强化计划在该底子上继续计算。
+  assert.equal(service._v26AcquisitionCostValue('/items/enchanted_cloak', 0, clientData, context), 106650000);
+  assert.equal(
+    service._getItemValue(
+      {
+        itemHrid: '/items/enchanted_cloak',
+        itemLocationHrid: '/item_locations/back',
+        enhancementLevel: 2,
+        count: 1
+      },
+      clientData
+    ),
+    111085775.29865241
+  );
+  // 无市场价且无其他获取路径时，与 MWITools getAssetValue 一样回退官方出售价。
+  assert.equal(
+    service._getItemValue(
+      {
+        itemHrid: '/items/expert_task_badge',
+        itemLocationHrid: '/item_locations/trinket',
+        enhancementLevel: 0,
+        count: 1
+      },
+      clientData
+    ),
+    1000
+  );
+});
+
 test('强化成功率表与官方数据一致（防止硬编码漂移）', () => {
   const service = new BuildScoreService(createMarketService({}, {}));
   const official = clientData.enhancementLevelSuccessRateTable;
@@ -954,9 +1291,13 @@ test('强化成功率表与官方数据一致（防止硬编码漂移）', () =>
   });
 });
 
-test('背部装备（披风）强化估值与 MWITools v26.4.14 一致：强制保护之镜且允许贤者之镜', () => {
-  // 真实市场无披风报价，用官方市场价值构造有价场景验证逻辑（0 级提供底子价、12 级提供强化价）。
-  const capeMarket = {'/items/enchanted_cloak': {0: 50000000, 12: 3000000000}};
+test('背部装备（披风）强化估值与 MWITools v26.4.28 一致：强制保护之镜且允许贤者之镜', () => {
+  // 真实市场无披风报价，用官方市场价值构造有价场景验证逻辑（0 级提供底子价、12 级提供强化价）；
+  // 同时给贤者之镜足够低的报价，确保测试能覆盖“强制保护之镜仍允许贤者之镜方案”的分支。
+  const capeMarket = {
+    '/items/enchanted_cloak': {0: 50000000, 12: 3000000000},
+    '/items/philosophers_mirror': {0: 1000000}
+  };
   const withPhiMirror = new BuildScoreService(createMarketService({}, capeMarket));
   const withoutPhiMirror = new BuildScoreService(createMarketService({withoutPhiMirror: true}, capeMarket));
   const cape = {
@@ -967,7 +1308,7 @@ test('背部装备（披风）强化估值与 MWITools v26.4.14 一致：强制�
   };
   const withValue = withPhiMirror._getItemValue(cape, clientData);
   const withoutValue = withoutPhiMirror._getItemValue(cape, clientData);
-  // 与 v26.4.14 getEnhancedEquipmentCost 一致：背部装备 allowPhilosopherMirror: true，
+  // 与 v26.4.28 getEnhancedEquipmentCost 一致：背部装备 allowPhilosopherMirror: true，
   // 有贤者之镜价格时可采用更便宜的贤者之镜方案，估值随镜价变化。
   assert.ok(withValue > 0 && withoutValue > 0, '有市场价值时披风估值应大于 0');
   assert.ok(withValue < withoutValue, '有镜价时应能采用更便宜的贤者之镜方案');
@@ -1047,7 +1388,7 @@ test('旧版战力分市场单侧缺价（报价填 0 或 -1）时不漏算有�
   assert.equal(service._getWeightedMarketPrice('/items/test_both_valid', 0.5), 60);
 });
 
-test('公会神龛分与 MWITools v26.4.14 对齐：代币与信用按完整转换链估值，数据缺失时为 null', async () => {
+test('公会神龛分与 MWITools v26.4.28 对齐：代币与信用按完整转换链估值，数据缺失时为 null', async () => {
   const baseCard = createCardData('plain');
   const guildBuffs = characterData.characterGuildBuffMap;
   assert.ok(guildBuffs && Object.keys(guildBuffs).length > 0, '测试角色应有公会 Buff 数据');
@@ -1060,15 +1401,16 @@ test('公会神龛分与 MWITools v26.4.14 对齐：代币与信用按完整转�
   assert.equal(noGuildScore.skilling.shrine, null);
 
   // 有公会数据（真实数据）：代币与信用按完整转换链估值（可转换来源物市场价折算），
-  // 战斗神龛 = 21.01（基准值随测试市场数据更新而重新生成）；生活组无生活 Buff 时为 0。
+  // 战斗神龛 = 622.14（基准值随测试市场数据更新而重新生成）；生活组无生活 Buff 时为 0。
+  const expectedBattleShrine = 622.14;
   const realCard = {...baseCard, characterGuildBuffMap: guildBuffs};
   const realScore = await new BuildScoreService(createMarketService()).calculate(realCard, true);
-  assert.equal(realScore.battle.shrine, 21.01);
+  assert.equal(realScore.battle.shrine, expectedBattleShrine);
   assert.equal(realScore.skilling.shrine, 0);
   assert.ok(
     Math.abs(
       realScore.battle.total -
-        (realScore.battle.house + realScore.battle.abilities + realScore.battle.equipment + 21.01)
+        (realScore.battle.house + realScore.battle.abilities + realScore.battle.equipment + expectedBattleShrine)
     ) < 1e-9,
     '战斗总分应包含战斗神龛'
   );
@@ -1079,21 +1421,21 @@ test('公会神龛分与 MWITools v26.4.14 对齐：代币与信用按完整转�
   assert.ok(blueCredit > 0, '真实数据下 blue 信用应有来源物可折算');
   assert.ok(blueCredit <= 1000 * 5, 'blue 信用应按来源物折算且不高于注入折算价');
   // 代币价值按可兑换信用的最大折算：1 个 guild_token 可兑 10 个 blue 信用（真实客户端数据）。
-  const tokenValue = conversionService._v26GuildTokenValue(clientData, {cache: new Map(), visited: new Set()});
+  const tokenValue = conversionService._v26GuildTokenValue(clientData);
   assert.ok(tokenValue >= blueCredit * 10, '代币应不低于可兑换信用的折算价');
 
-  // 装备隐藏时神龛仍计入（与 v26.4.14 一致）：战斗总分 = 战斗房屋 + 神龛。
+  // 装备隐藏时神龛仍计入（与 v26.4.28 一致）：战斗总分 = 战斗房屋 + 神龛。
   const hiddenCard = {...realCard, hideWearableItems: true};
   const hiddenScore = await new BuildScoreService(createMarketService()).calculate(hiddenCard, true);
   assert.equal(hiddenScore.battle.equipment, 0);
   assert.equal(hiddenScore.battle.abilities, 0);
   assert.ok(
-    Math.abs(hiddenScore.battle.total - (hiddenScore.battle.house + 21.01)) < 1e-9,
+    Math.abs(hiddenScore.battle.total - (hiddenScore.battle.house + expectedBattleShrine)) < 1e-9,
     '隐藏装备时战斗总分应含房屋与神龛'
   );
 });
 
-test('公会神龛生效等级按游戏规则取增益等级与神龛等级较小值', () => {
+test('公会神龛评分按 MWITools v26.4.28 使用个人增益等级，不受公会神龛建筑等级截断', () => {
   const service = new BuildScoreService(createMarketService());
   // 只保留 force_combat 并提升到 3 级；公会 force 神龛 2 级。
   const guildBuffs = {
@@ -1103,15 +1445,15 @@ test('公会神龛生效等级按游戏规则取增益等级与神龛等级较�
   // 基准值由测试市场数据 + 转换链估值确定：force 神龛 1/2/3 级成本
   // 分别为 4.24M / 10.12M / 25.315M，两级合计 14.36、三级合计 39.675。
 
-  // 有公会神龛等级（2 级低于角色 3 级）：生效等级取 2，只累加前两级。
+  // MWITools 的 getGuildShrineValues 直接使用个人增益等级，不读取 guildBuildingLevelMap。
   const withShrine = service._v26GuildShrineScores(
     {...baseCard, guildBuildingLevelMap: {'/guild_shrines/force': 2}},
     clientData
   );
-  assert.equal(withShrine.battle, 14.36);
+  assert.equal(withShrine.battle, 39.675);
   assert.equal(withShrine.skilling, 0);
 
-  // 资料场景无公会建筑数据：直接用角色等级，累加三级。
+  // 无公会建筑数据时同样累加个人三级。
   const withoutShrine = service._v26GuildShrineScores(baseCard, clientData);
   assert.equal(withoutShrine.battle, 39.675);
 
@@ -1124,8 +1466,8 @@ test('公会神龛生效等级按游戏规则取增益等级与神龛等级较�
   assert.equal(detail.battle[0].hrid, '/guild_buffs/force_combat');
   // 官方 UI 按 guildShrineNames.<神龛hrid> 显示名称，明细行需携带神龛 hrid 供取名。
   assert.equal(detail.battle[0].shrineHrid, '/guild_shrines/force');
-  assert.equal(detail.battle[0].level, 2, '生效等级应取 min(增益 3, 神龛 2)');
-  assert.equal(detail.battle[0].value, 14.36);
+  assert.equal(detail.battle[0].level, 3, '评分明细应显示个人增益等级');
+  assert.equal(detail.battle[0].value, 39.675);
   assert.equal(detail.skilling.length, 0);
 });
 
@@ -1243,7 +1585,7 @@ test('名片装备与生活工具图标渲染的角标与官方需求等级一�
   // 项链戒指耳环与任务徽章官方没有需求等级，沿用官方物品等级 90 / 60。
   assert.equal(equipmentBadges['/items/magicians_hat_refined'], 110);
   assert.equal(equipmentBadges['/items/blooming_trident_refined'], 110);
-  assert.equal(equipmentBadges['/items/master_magic_charm'], 100);
+  assert.equal(equipmentBadges['/items/master_attack_charm'], 100);
   assert.equal(equipmentBadges['/items/guzzling_pouch'], 1250);
   assert.equal(equipmentBadges['/items/philosophers_necklace'], 90);
   assert.equal(equipmentBadges['/items/expert_task_badge'], 60);
@@ -1268,6 +1610,23 @@ test('名片装备与生活工具图标渲染的角标与官方需求等级一�
       assert.equal(badge, renderers.getCardItemLevel(rawClientData, itemHrid), `${itemHrid} 工具角标与官方等级不一致`);
     }
   );
+});
+
+test('名片装备面板包含腰带槽位', () => {
+  const renderers = loadCardItemRenderers();
+  const html = renderers.generateEquipmentPanel({
+    characterItems: [
+      {
+        itemHrid: '/items/dragon_belt',
+        itemLocationHrid: '/item_locations/belt',
+        enhancementLevel: 3,
+        count: 1
+      }
+    ]
+  });
+  assert.match(html, /data-card-item-hrid="\/items\/dragon_belt"/);
+  assert.match(html, /data-card-item-location="\/item_locations\/belt"/);
+  assert.match(html, /data-card-item-level="3"/);
 });
 
 // 评分块的 DOM 桩：只提供 renderBuildScore 用到的方法（行查询、classList、hidden）。

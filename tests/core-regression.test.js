@@ -707,6 +707,126 @@ test('剪贴板解析分别识别数量前置、数量后置、限量和每小�
   ]);
 });
 
+test('剪贴板解析支持物品名与数量分行', () => {
+  const feature = loadClipboardParser();
+  const result = feature.parseClipboardCartText('5\r\n\r\nMagic Log+12\r\nCoffee\r\n+6\r\n7/H\r\nCedar Log');
+
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items)), [
+    {
+      match: '5\r\n\r\nMagic Log+12',
+      name: 'Magic Log',
+      enhancementLevel: 12,
+      count: 5,
+      isLimit: false,
+      isHour: false,
+      quantity: 5
+    }, {
+      match: 'Coffee\r\n+6',
+      name: 'Coffee',
+      enhancementLevel: 0,
+      count: 6,
+      isLimit: true,
+      isHour: false,
+      quantity: 6
+    }, {
+      match: '7/H\r\nCedar Log',
+      name: 'Cedar Log',
+      enhancementLevel: 0,
+      count: 7,
+      isLimit: false,
+      isHour: true,
+      quantity: 168
+    }
+  ]);
+
+  const replenish = feature.parseClipboardCartText('补充2天\n5/H\nMagic Log+12');
+  assert.deepEqual(JSON.parse(JSON.stringify(replenish.replenish)), {
+    open: true,
+    hour: 48,
+    match: '补充2天'
+  });
+  assert.equal(replenish.items[0].name, 'Magic Log');
+  assert.equal(replenish.items[0].enhancementLevel, 12);
+  assert.equal(replenish.items[0].quantity, 240);
+});
+
+test('剪贴板文本导入保留强化等级并扣减对应等级库存', async () => {
+  const addedItems = [];
+  const toasts = [];
+  const feature = new (vm.runInNewContext(
+    `${readVmSource('src/common/ui.js')}
+        ClipboardCartImportFeature;`,
+    {}
+  ))(
+    {
+      CONFIG: {},
+      DataHub: {
+        initClientDataFromCache() {},
+        refreshI18nIndexes() {},
+        getItemDetail() {
+          return null;
+        },
+        ensureItemHrid(value) {
+          return value.toLowerCase() === 'magic log' ? '/items/magic_log' : null;
+        },
+        resolveItemName() {
+          return 'Magic Log';
+        }
+      },
+      CharacterDataService: {
+        getInventoryCount(itemHrid, level) {
+          assert.equal(itemHrid, '/items/magic_log');
+          assert.equal(level, 12);
+          return 3;
+        }
+      },
+      MarketMateBridge: {
+        isReady() {
+          return true;
+        },
+        addToCart(items) {
+          addedItems.push(...items);
+          return {ok: true, added: items.length, skipped: 0};
+        }
+      },
+      i18n: {
+        locale: 'zh-CN',
+        t(key, ...args) {
+          return [
+            key, ...args
+          ].join(':');
+        }
+      },
+      utils: {
+        async readClipboard() {
+          return '+5\nMagic Log+12';
+        },
+        normalizeItemHrid(value) {
+          return value;
+        }
+      }
+    },
+    {
+      toast(message, type) {
+        toasts.push({message, type});
+      }
+    }
+  );
+
+  await feature.importFromClipboard();
+  assert.deepEqual(JSON.parse(JSON.stringify(addedItems)), [
+    {
+      itemId: '/items/magic_log',
+      name: 'Magic Log',
+      iconRef: '/items/magic_log',
+      enhancementLevel: 12,
+      quantity: 2,
+      source: 'mst_clipboard'
+    }
+  ]);
+  assert.equal(toasts.at(-1).type, 'success');
+});
+
 test('公共集合转换统一兼容数组、Map、普通对象和空值', () => {
   const utils = loadUtils();
   const array = [
@@ -1204,6 +1324,8 @@ test('中文术语保留官方 House Room 译名和已确认的市场方向简�
   assert.match(messageIndex.equipmentComparisonHelp.zh, /战斗等级和房屋等级使用当前角色数据/);
   assert.match(messageIndex.equipmentComparisonHelp.zh, /不计入角色成就增益/);
   assert.match(messageIndex.equipmentComparisonHelp.zh, /对比列表不展示护符、Trinket 和生活工具/);
+  assert.match(messageIndex.equipmentComparisonHelp.zh, /腰带可参与价格与属性对比.*不模拟符石/);
+  assert.match(messageIndex.equipmentComparisonHelp.en, /Belts can be selected.*talismans are not simulated/);
   assert.doesNotMatch(messageIndex.equipmentComparisonHelp.zh, /战斗等级、房间等级/);
   assert.doesNotMatch(messageIndex.equipmentComparisonHelp.zh, /对比列表不展示饰品和生活工具/);
 
@@ -1614,18 +1736,98 @@ test('EDS 静态同步范围与原脚本保持一致', () => {
   const integrated = loadMstEdsFeature();
   const normalize = (value) => JSON.parse(JSON.stringify(value));
 
-  assert.deepEqual(
-    [
-      ...integrated.constructor.INCLUDE_ITEM_HRIDS
-    ].sort(),
-    Object.keys(original.INCLUDE_ITEMS).sort()
-  );
+  const integratedItemHrids = [
+    ...integrated.constructor.INCLUDE_ITEM_HRIDS
+  ];
+  Object.keys(original.INCLUDE_ITEMS).forEach((itemHrid) => {
+    assert.ok(integrated.constructor.INCLUDE_ITEM_HRIDS.has(itemHrid), `原 EDS 白名单条目 ${itemHrid} 不应丢失`);
+  });
+  // 新版 Explorers 四件套是纯生活装备，槽位已由原转换逻辑支持，必须纳入同步范围。
+  Object.entries(clientData.itemDetailMap)
+    .filter(
+      ([
+        , detail
+      ]) => {
+        const equipment = detail?.equipmentDetail;
+        if (!equipment || equipment.type === '/equipment_types/trinket') return false;
+        return Boolean(
+          Object.keys(equipment.noncombatStats || {}).length ||
+          Object.keys(equipment.noncombatEnhancementBonuses || {}).length
+        );
+      }
+    )
+    .map(
+      ([
+        itemHrid
+      ]) => itemHrid
+    )
+    .forEach((itemHrid) => {
+      assert.ok(integratedItemHrids.includes(itemHrid), `当前生活装备 ${itemHrid} 未纳入 EDS 同步白名单`);
+    });
   assert.deepEqual(normalize(integrated.constructor.SKILL_TO_HOUSE_MAP), normalize(original.SKILL_TO_HOUSE_MAP));
   assert.deepEqual(normalize(integrated.constructor.ACTION_LOCATIONS), normalize(original.ACTION_LOCATIONS));
   assert.deepEqual(normalize(integrated.constructor.EQUIPMENT_LOCATIONS), normalize(original.EQUIPMENT_LOCATIONS));
   assert.deepEqual(normalize(integrated.constructor.BUFF_TYPES), normalize(original.BUFF_TYPES));
-  assert.deepEqual(normalize(integrated.constructor.ACHIEVEMENT_TIER_MAP), normalize(original.ACHIEVEMENT_TIER_MAP));
+  Object.keys(integrated.constructor.ACHIEVEMENT_TIER_MAP).forEach((tier) => {
+    const expected = Object.values(clientData.achievementDetailMap)
+      .filter((detail) => detail.tierHrid === `/achievement_tiers/${tier}`)
+      .map((detail) => String(detail.hrid).replace('/achievements/', ''))
+      .sort();
+    assert.deepEqual(
+      [
+        ...integrated.constructor.ACHIEVEMENT_TIER_MAP[tier]
+      ].sort(),
+      expected,
+      `${tier} 成就档位必须包含当前全部官方成就条件`
+    );
+    Object.entries(original.ACHIEVEMENT_TIER_MAP).forEach(
+      ([
+        originalTier, originalRequirements
+      ]) => {
+        if (originalTier !== tier) return;
+        originalRequirements.forEach((achievement) => {
+          assert.ok(integrated.constructor.ACHIEVEMENT_TIER_MAP[tier].includes(achievement));
+        });
+      }
+    );
+  });
   assert.deepEqual(normalize(integrated.constructor.COMBAT_ACHIEVEMENTS), normalize(original.COMBAT_ACHIEVEMENTS));
+});
+
+test('EDS 转换包含 Explorers 生活装备并按新版成就条件判定增益', () => {
+  const explorers = [
+    '/items/explorers_hat', '/items/explorers_watch', '/items/explorers_gloves', '/items/explorers_boots'
+  ];
+  const raw = {
+    character: {id: '100003', name: 'Tester'},
+    characterItems: explorers.map((itemHrid) => ({itemHrid, enhancementLevel: 3, count: 1})),
+    characterSkills: [],
+    characterHouseRoomMap: {},
+    actionTypeDrinkSlotsMap: {},
+    communityBuffs: [],
+    characterAchievements: [],
+    characterBuffs: []
+  };
+  const feature = loadMstEdsFeature({raw, itemMap: clientData.itemDetailMap});
+  const preset = feature.convert(raw);
+  assert.equal(preset.specialEquimentMap.head.hrid, '/items/explorers_hat');
+  assert.equal(preset.specialEquimentMap.off_hand.hrid, '/items/explorers_watch');
+  assert.equal(preset.specialEquimentMap.hands.hrid, '/items/explorers_gloves');
+  assert.equal(preset.specialEquimentMap.feet.hrid, '/items/explorers_boots');
+
+  const championAchievements = Object.values(clientData.achievementDetailMap).filter(
+    (detail) => detail.tierHrid === '/achievement_tiers/champion'
+  );
+  const incomplete = championAchievements.map((detail) => ({
+    achievementHrid: detail.hrid,
+    isCompleted: detail.hrid !== '/achievements/upgrade_talisman_to_4_modifiers'
+  }));
+  assert.equal(feature.convertAchievementBuff(incomplete).champion.enabled, false);
+  incomplete.push({
+    achievementHrid: '/achievements/upgrade_talisman_to_4_modifiers',
+    isCompleted: true
+  });
+  assert.equal(feature.convertAchievementBuff(incomplete).champion.enabled, true);
 });
 
 test('EDS 同步物品使用的官方装备元数据与原配置一致', () => {
@@ -1884,6 +2086,117 @@ test('统一角色数据跟进 EDS 依赖的官方 WS 增量字段', () => {
   assert.equal(hub.characterData.raw.characterBuffs[0].hrid, '/personal_buff_types/gathering');
 });
 
+test('统一角色数据跟进评分依赖的行动增益与任务增量', () => {
+  const hub = loadDataHub();
+  hub.characterData.raw = {
+    actionTypeFoodSlotsMap: {},
+    actionTypeDrinkSlotsMap: {},
+    characterQuests: [
+      {
+        id: 1,
+        actionHrid: '/actions/woodcutting/arcane_tree',
+        status: 'in_progress'
+      }
+    ],
+    equipmentTaskActionBuffs: [],
+    mooPassActionTypeBuffsMap: {},
+    communityActionTypeBuffsMap: {},
+    houseActionTypeBuffsMap: {},
+    guildActionTypeBuffsMap: {},
+    achievementActionTypeBuffsMap: {},
+    consumableActionTypeBuffsMap: {},
+    equipmentActionTypeBuffsMap: {},
+    personalActionTypeBuffsMap: {}
+  };
+  const updates = {
+    mooPassActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/efficiency', flatBoost: 0.01}
+      ]},
+    communityActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/gathering', flatBoost: 0.02}
+      ]},
+    houseActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/artisan', flatBoost: 0.01}
+      ]},
+    guildActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/efficiency', flatBoost: 0.02}
+      ]},
+    achievementActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/efficiency', flatBoost: 0.02}
+      ]},
+    consumableActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/artisan', flatBoost: 0.11}
+      ]},
+    equipmentActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/tailoring_level', flatBoost: 1}
+      ]},
+    personalActionTypeBuffsMap: {'/action_types/tailoring': [
+        {typeHrid: '/buff_types/action_speed', flatBoost: 0.1}
+      ]}
+  };
+  for (const [
+    field, value
+  ] of Object.entries(updates)) {
+    const messageType =
+      field === 'mooPassActionTypeBuffsMap'
+        ? 'moo_pass_buffs_updated'
+        : field === 'achievementActionTypeBuffsMap'
+          ? 'achievement_buffs_updated'
+          : field === 'communityActionTypeBuffsMap'
+            ? 'community_buffs_updated'
+            : field === 'houseActionTypeBuffsMap'
+              ? 'house_rooms_updated'
+              : field === 'guildActionTypeBuffsMap'
+                ? 'guild_buffs_updated'
+                : field === 'consumableActionTypeBuffsMap'
+                  ? 'consumable_buffs_updated'
+                  : field === 'equipmentActionTypeBuffsMap'
+                    ? 'equipment_buffs_updated'
+                    : 'personal_buffs_updated';
+    hub.applyCharacterMessage({type: messageType, [field]: value});
+  }
+  for (const [
+    field, value
+  ] of Object.entries(updates)) {
+    assert.deepEqual(hub.characterData.raw[field], value);
+  }
+  const taskBuffs = [
+    {typeHrid: '/buff_types/efficiency', flatBoost: 0.03}
+  ];
+  hub.applyCharacterMessage({
+    type: 'equipment_buffs_updated',
+    equipmentActionTypeBuffsMap: updates.equipmentActionTypeBuffsMap,
+    equipmentTaskActionBuffs: taskBuffs
+  });
+  assert.deepEqual(hub.characterData.raw.equipmentTaskActionBuffs, taskBuffs);
+
+  // 官方 quests_updated 用 endCharacterQuests 增量更新；已领取任务移除，进行中任务 upsert。
+  hub.applyCharacterMessage({
+    type: 'quests_updated',
+    endCharacterQuests: [
+      {
+        id: 1,
+        actionHrid: '/actions/woodcutting/arcane_tree',
+        status: 'claimed'
+      }, {
+        id: 2,
+        actionHrid: '/actions/tailoring/magicians_hat_refined',
+        status: 'in_progress'
+      }, {
+        id: 3,
+        actionHrid: '/actions/tailoring/magicians_hat_refined',
+        status: '/quest_status/discarded'
+      }
+    ]
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(hub.characterData.raw.characterQuests.map((quest) => quest.id))),
+    [
+      2
+    ]
+  );
+});
+
 test('名片模块只按数据、渲染、导出等真实边界拆分', () => {
   const adapterSource = readSourceFile('src', 'modules', 'character-card', 'data.js');
   const rendererSource = readSourceFile('src', 'modules', 'character-card', 'renderer.js');
@@ -1895,6 +2208,10 @@ test('名片模块只按数据、渲染、导出等真实边界拆分', () => {
   assert.match(exporterSource, /export class CharacterCardImageExporter/);
   assert.match(exporterSource, /export class CharacterCardExportCanvas/);
   assert.match(moduleSource, /createCharacterCardDataAdapter/);
+  assert.match(moduleSource, /isScoreInputField/);
+  assert.match(moduleSource, /invalidateScoreCache/);
+  assert.match(moduleSource, /mst:market:values-updated/);
+  assert.match(moduleSource, /refreshOpenBuildScores/);
   assert.match(moduleSource, /createCharacterCardRenderer/);
   assert.match(moduleSource, /export class CharacterCardDialogController/);
   assert.match(moduleSource, /export class CharacterCardMemberService/);
@@ -1905,6 +2222,76 @@ test('名片模块只按数据、渲染、导出等真实边界拆分', () => {
     rendererSource,
     /CharacterName_(?:characterName__2FqyZ|chatIcon__22lxV|name__1amXp|gameMode__2Pvw8)/
   );
+});
+
+test('名片生命周期收到评分输入或行情事件时失效缓存并刷新已打开评分', () => {
+  const modal = {};
+  const document = {
+    querySelector(selector) {
+      return selector === '.mst-character-card-modal' ? modal : null;
+    }
+  };
+  const CharacterCardLifecycle = vm.runInNewContext(
+    `${readVmSource('src/modules/character-card/index.js')}
+        CharacterCardLifecycle;`,
+    {document}
+  );
+  let invalidations = 0;
+  const refreshed = [];
+  const lifecycle = new CharacterCardLifecycle({
+    ctx: {
+      DataHub: {characterData: {raw: {}}},
+      utils: {},
+      buildScoreService: {
+        isScoreInputField(field) {
+          return field === 'equipmentActionTypeBuffsMap' || field === 'characterQuests';
+        },
+        invalidateScoreCache() {
+          invalidations += 1;
+        }
+      }
+    },
+    state: {activeCard: null, teamCard: {}, observer: null},
+    constants: {},
+    refreshTeamCard() {},
+    refreshStandaloneCard() {},
+    registerBuildScoreSource() {},
+    hydrateBuildScores() {},
+    installStyles() {},
+    entryController: {cleanup() {}},
+    standaloneController: {},
+    memberService: {},
+    CardDataAdapter: {},
+    getCharacterCardContentSignature() {
+      return '';
+    },
+    refreshBuildScoreOnly(target) {
+      refreshed.push(target);
+    },
+    updateCharacterCardDataTime() {},
+    getStandaloneCharacterCard() {
+      return modal;
+    }
+  });
+
+  lifecycle.handleCharacterUpdated({detail: {fields: [
+        'equipmentActionTypeBuffsMap'
+      ]}});
+  assert.equal(invalidations, 1);
+  assert.deepEqual(refreshed, [
+    modal
+  ]);
+
+  lifecycle.handleCharacterUpdated({detail: {fields: [
+        'unknownField'
+      ]}});
+  assert.equal(invalidations, 1, '与评分无关的数据变化不应清空评分缓存');
+
+  lifecycle.handleMarketValuesUpdated();
+  assert.equal(invalidations, 2);
+  assert.deepEqual(refreshed, [
+    modal, modal
+  ]);
 });
 
 test('战斗模拟 Worker 入口独立成模块，聚合器只负责装配', () => {
@@ -1967,6 +2354,409 @@ test('市场指导价优先读官方 localStorageUtil，缺价时用于兜底估
   fallback.marketData = {};
   assert.equal(fallback.getPrice('/items/bag_of_10_cowbells', 0), 800000);
   assert.equal(fallback.getPrice('/items/bag_of_10_cowbells', 0) && fallback.getPrice('/items/coin', 0), 1);
+});
+
+test('市场加载以当前入口官方行情为准，请求失败时才回退本地缓存', async () => {
+  const now = Date.now();
+  const store = {
+    marketItemValues: null,
+    MWITools_marketAPI_timestamp: String(now),
+    MWITools_marketAPI_json: JSON.stringify({
+      timestamp: 1,
+      marketData: {
+        '/items/stale_cloak': {0: {a: 8520000, b: 8460000}}
+      }
+    })
+  };
+  const localStorage = {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null;
+    },
+    setItem(key, value) {
+      store[key] = String(value);
+    },
+    removeItem(key) {
+      delete store[key];
+    }
+  };
+  const CONFIG = {MARKET_CACHE_TTL: 60 * 60 * 1000};
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({
+          CONFIG,
+          pageWindow: {},
+          DataHub: {lzDecompressUTF16() { return null; }},
+          STORAGE_KEYS: {
+            MARKET_CACHE: 'MST_HCCP_market',
+            MARKET_CACHE_TIMESTAMP: 'MST_HCCP_marketTimestamp',
+            MWITOOLS_MARKET_CACHE: 'MWITools_marketAPI_json',
+            MWITOOLS_MARKET_TIMESTAMP: 'MWITools_marketAPI_timestamp'
+          }
+        });`,
+    {console, localStorage, CONFIG, structuredClone}
+  );
+  service._fetchMarketData = async () => ({
+    timestamp: 2,
+    marketData: {
+      '/items/fresh_item': {0: {a: 10, b: 9}}
+    }
+  });
+  const fresh = await service.load();
+  assert.equal(service.marketTimestamp, 2);
+  assert.deepEqual(fresh.marketData['/items/stale_cloak'], undefined, '旧第三方缓存不应覆盖当前官方请求');
+  assert.equal(service.getMarketRow('/items/fresh_item', 0).a, 10);
+  assert.equal(service.getMarketRow('/items/fresh_item', 0).b, 9);
+
+  // 请求失败时允许回退缓存，保证离线或接口短暂异常时不丢功能。
+  delete store.MST_HCCP_market;
+  delete store.MST_HCCP_marketTimestamp;
+  const fallback = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({
+          CONFIG,
+          pageWindow: {},
+          DataHub: {lzDecompressUTF16() { return null; }},
+          STORAGE_KEYS: {
+            MARKET_CACHE: 'MST_HCCP_market',
+            MARKET_CACHE_TIMESTAMP: 'MST_HCCP_marketTimestamp',
+            MWITOOLS_MARKET_CACHE: 'MWITools_marketAPI_json',
+            MWITOOLS_MARKET_TIMESTAMP: 'MWITools_marketAPI_timestamp'
+          }
+        });`,
+    {console, localStorage, CONFIG, structuredClone}
+  );
+  fallback._fetchMarketData = async () => {
+    throw new Error('network unavailable');
+  };
+  const cached = await fallback.load();
+  assert.equal(cached.timestamp, 1);
+  assert.equal(fallback.getMarketRow('/items/stale_cloak', 0).a, 8520000);
+  assert.equal(fallback.getMarketRow('/items/stale_cloak', 0).b, 8460000);
+});
+
+test('市场行情同页并发的加载共用请求，成功后 60 秒内复用结果', async () => {
+  const store = {};
+  const localStorage = {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null;
+    },
+    setItem(key, value) {
+      store[key] = String(value);
+    },
+    removeItem(key) {
+      delete store[key];
+    }
+  };
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({
+          CONFIG: {MARKET_CACHE_TTL: 60 * 60 * 1000},
+          pageWindow: {},
+          DataHub: {lzDecompressUTF16() { return null; }},
+          STORAGE_KEYS: {
+            MARKET_CACHE: 'MST_HCCP_market',
+            MARKET_CACHE_TIMESTAMP: 'MST_HCCP_marketTimestamp',
+            MWITOOLS_MARKET_CACHE: 'MWITools_marketAPI_json',
+            MWITOOLS_MARKET_TIMESTAMP: 'MWITools_marketAPI_timestamp'
+          }
+        });`,
+    {console, localStorage}
+  );
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  service._fetchMarketData = () => {
+    calls += 1;
+    return gate.then(() => ({timestamp: 20, marketData: {'/items/fireball': {0: {a: 123}}}}));
+  };
+
+  const first = service.load();
+  const second = service.load();
+  assert.equal(first, second, '请求在途时第二次加载应直接复用同一个 Promise');
+  assert.equal(calls, 1, '并发加载只发一次官方行情请求');
+  release();
+  const [
+    firstData, secondData
+  ] = await Promise.all([
+    first, second
+  ]);
+  assert.equal(firstData, secondData);
+  assert.equal(service.getMarketRow('/items/fireball', 0).a, 123);
+
+  await service.load();
+  assert.equal(calls, 1, '成功结果在 60 秒窗口内直接复用，不再次请求');
+  service.marketLoadStartedAt = Date.now() - 61 * 1000;
+  await service.load();
+  assert.equal(calls, 2, '超过 60 秒后重新读取当前入口官方行情');
+});
+
+test('市场行情请求失败后在短窗口内不重复打官方接口', async () => {
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({
+          CONFIG: {MARKET_CACHE_TTL: 60 * 60 * 1000},
+          pageWindow: {},
+          DataHub: {lzDecompressUTF16() { return null; }},
+          STORAGE_KEYS: {
+            MARKET_CACHE: 'MST_HCCP_market',
+            MARKET_CACHE_TIMESTAMP: 'MST_HCCP_marketTimestamp',
+            MWITOOLS_MARKET_CACHE: 'MWITools_marketAPI_json',
+            MWITOOLS_MARKET_TIMESTAMP: 'MWITools_marketAPI_timestamp'
+          }
+        });`,
+    {console, localStorage: {getItem: () => null}}
+  );
+  let calls = 0;
+  service._fetchMarketData = async () => {
+    calls += 1;
+    throw new Error('network unavailable');
+  };
+  await assert.rejects(service.load(), /network unavailable/);
+  await assert.rejects(service.load(), /network unavailable/);
+  assert.equal(calls, 1, '失败后 60 秒内不因重复打开功能反复请求');
+  service.marketLoadStartedAt = Date.now() - 61 * 1000;
+  await assert.rejects(service.load(), /network unavailable/);
+  assert.equal(calls, 2, '窗口结束后允许重新尝试');
+});
+
+test('市场消息按版本号拉取本站 market_values.json，供房屋与技能实时估值使用', async () => {
+  let messageHandler = null;
+  const dispatchedEvents = [];
+  const window = {
+    addEventListener(name, handler) {
+      if (name === 'mst:ws:message') messageHandler = handler;
+    },
+    dispatchEvent(event) {
+      dispatchedEvents.push(event);
+    }
+  };
+  class CustomEvent {
+    constructor(type, options = {}) {
+      this.type = type;
+      this.detail = options.detail;
+    }
+  }
+  const fetchCalls = [];
+  const fetch = async (url) => {
+    fetchCalls.push(url);
+    return {
+      ok: true,
+      async json() {
+        return {
+          marketValuesVersion: 200,
+          marketItemValues: {
+            fireball: [
+              0, 0, 2345
+            ]
+          }
+        };
+      }
+    };
+  };
+  const CONFIG = {MARKET_VALUES_URL: 'https://www.milkywayidle.com/game_data/market_values.json'};
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({CONFIG, pageWindow: {}, DataHub: {lzDecompressUTF16() { return null; }}});`,
+    {console, localStorage: {getItem: () => null}, window, fetch, CONFIG, CustomEvent}
+  );
+  assert.equal(typeof messageHandler, 'function');
+  service.marketValuesVersion = 100;
+  service.marketItemValues = {'/items/fireball': {0: 1111}};
+  await messageHandler({
+    detail: {
+      type: 'market_item_values_updated',
+      marketValuesVersion: 200
+    }
+  });
+  assert.deepEqual(fetchCalls, [
+    'https://www.milkywayidle.com/game_data/market_values.json?v=200'
+  ]);
+  assert.equal(service.getMarketValue('/items/fireball', 0), 0);
+  assert.equal(service.getMarketValue('/items/fireball', 2), 2345);
+  assert.equal(service.marketValuesVersion, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(dispatchedEvents.at(-1))), {
+    type: 'mst:market:values-updated',
+    detail: {source: 'fetch', version: 200}
+  });
+  // 同一版本重复通知不重复拉取。
+  await messageHandler({
+    detail: {
+      type: 'market_item_values_updated',
+      marketValuesVersion: 200
+    }
+  });
+  assert.equal(fetchCalls.length, 1);
+  // 旧结构消息仍兼容：直接带上 marketItemValues。
+  await messageHandler({
+    detail: {
+      type: 'market_item_values_updated',
+      marketValuesVersion: 201,
+      marketItemValues: {'/items/fireball': {0: 1234}}
+    }
+  });
+  assert.equal(service.getMarketValue('/items/fireball', 0), 1234);
+  assert.equal(service.marketValuesVersion, 201);
+  assert.equal(dispatchedEvents.at(-1).detail.source, 'message');
+  messageHandler({
+    detail: {
+      type: 'market_item_order_books_updated',
+      marketItemOrderBooks: {itemHrid: '/items/fireball', marketValues: {0: 5678}}
+    }
+  });
+  assert.equal(service.getMarketValue('/items/fireball', 0), 5678);
+  assert.equal(dispatchedEvents.at(-1).detail.source, 'order_book');
+  assert.equal(dispatchedEvents.length, 3);
+});
+
+test('市场指导价请求在途时合并连续版本，只保留最高目标版本', async () => {
+  let messageHandler = null;
+  const window = {
+    addEventListener(name, handler) {
+      if (name === 'mst:ws:message') messageHandler = handler;
+    }
+  };
+  const requests = [];
+  const fetch = (url) =>
+    new Promise((resolve, reject) => {
+      requests.push({url, resolve, reject});
+    });
+  const CONFIG = {MARKET_VALUES_URL: 'https://www.milkywayidle.com/game_data/market_values.json'};
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({CONFIG, pageWindow: {}, DataHub: {lzDecompressUTF16() { return null; }}});`,
+    {console, localStorage: {getItem: () => null}, window, fetch, CONFIG}
+  );
+  service.marketValuesVersion = 100;
+
+  const first = messageHandler({
+    detail: {type: 'market_item_values_updated', marketValuesVersion: 200}
+  });
+  const second = messageHandler({
+    detail: {type: 'market_item_values_updated', marketValuesVersion: 201}
+  });
+  const third = messageHandler({
+    detail: {type: 'market_item_values_updated', marketValuesVersion: 202}
+  });
+  assert.equal(first, second);
+  assert.equal(second, third, '请求在途时后续版本消息共用同一个刷新人任务');
+  assert.equal(requests.length, 1, '连续版本消息不能在第一个请求完成前并发下载');
+
+  requests[0].resolve({
+    ok: true,
+    async json() {
+      return {
+        marketValuesVersion: 200,
+        marketItemValues: {fireball: [
+            0, 0, 2000
+          ]}
+      };
+    }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 2, '服务端仍返回旧版本时，只为期间到达的最高版本补一次请求');
+  assert.match(requests[1].url, /\?v=202$/, '中间版本 201 应合并到最高目标 202');
+
+  requests[1].resolve({
+    ok: true,
+    async json() {
+      return {
+        marketValuesVersion: 202,
+        marketItemValues: {fireball: [
+            0, 0, 2020
+          ]}
+      };
+    }
+  });
+  await first;
+  assert.equal(service.marketValuesVersion, 202);
+  assert.equal(service.getMarketValue('/items/fireball', 2), 2020);
+  assert.equal(requests.length, 2);
+});
+
+test('市场指导价单次返回旧版本或网络失败时有限重试，更新成功后广播', async () => {
+  let messageHandler = null;
+  const events = [];
+  const window = {
+    addEventListener(name, handler) {
+      if (name === 'mst:ws:message') messageHandler = handler;
+    },
+    dispatchEvent(event) {
+      events.push(event);
+    }
+  };
+  class CustomEvent {
+    constructor(type, options = {}) {
+      this.type = type;
+      this.detail = options.detail;
+    }
+  }
+  let calls = 0;
+  const url = 'https://www.milkywayidle.com/game_data/market_values.json';
+  const fetch = async () => {
+    calls += 1;
+    const version = calls === 1 ? 199 : 200;
+    return {
+      ok: true,
+      async json() {
+        return {
+          marketValuesVersion: version,
+          marketItemValues: {fireball: [
+              0, 0, version
+            ]}
+        };
+      }
+    };
+  };
+  const CONFIG = {MARKET_VALUES_URL: url, MARKET_VALUES_RETRY_DELAY_MS: 0, MARKET_VALUES_MAX_ATTEMPTS: 3};
+  const service = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({CONFIG, pageWindow: {}, DataHub: {lzDecompressUTF16() { return null; }}});`,
+    {console: {warn() {}}, localStorage: {getItem: () => null}, window, fetch, CONFIG, CustomEvent}
+  );
+  service.marketValuesVersion = 100;
+  await messageHandler({
+    detail: {type: 'market_item_values_updated', marketValuesVersion: 200}
+  });
+  assert.equal(calls, 2, '服务端文件落后时应重试当前最高目标版本');
+  assert.equal(service.marketValuesVersion, 200);
+  assert.equal(service.getMarketValue('/items/fireball', 2), 200);
+  assert.equal(events.length, 1, '只有成功更新后才广播行情变化');
+  assert.equal(events[0].detail.source, 'fetch');
+
+  const failedEvents = [];
+  const failedWindow = {
+    addEventListener(name, handler) {
+      if (name === 'mst:ws:message') messageHandler = handler;
+    },
+    dispatchEvent(event) {
+      failedEvents.push(event);
+    }
+  };
+  let failedCalls = 0;
+  const failedService = vm.runInNewContext(
+    `${readVmSource('src/common/market.js')}
+        new MarketDataService({CONFIG, pageWindow: {}, DataHub: {lzDecompressUTF16() { return null; }}});`,
+    {
+      console: {warn() {}},
+      localStorage: {getItem: () => null},
+      window: failedWindow,
+      fetch: async () => {
+        failedCalls += 1;
+        throw new Error('network unavailable');
+      },
+      CONFIG,
+      CustomEvent
+    }
+  );
+  failedService.marketValuesVersion = 100;
+  await messageHandler({
+    detail: {type: 'market_item_values_updated', marketValuesVersion: 200}
+  });
+  assert.equal(failedCalls, 3, '网络失败最多尝试三次，不形成无限轮询');
+  assert.equal(failedService.marketValuesVersion, 100);
+  assert.equal(failedEvents.length, 0);
 });
 
 test('市场价格统一按有效正数取值，缺价哨兵 0/-1 不再透传', () => {

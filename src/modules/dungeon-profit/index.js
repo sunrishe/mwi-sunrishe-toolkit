@@ -4,7 +4,8 @@ const DUNGEON_NAME_MESSAGE_KEYS = Object.freeze({
   '/actions/combat/chimerical_den': 'dungeonNameChimericalDen',
   '/actions/combat/sinister_circus': 'dungeonNameSinisterCircus',
   '/actions/combat/enchanted_fortress': 'dungeonNameEnchantedFortress',
-  '/actions/combat/pirate_cove': 'dungeonNamePirateCove'
+  '/actions/combat/pirate_cove': 'dungeonNamePirateCove',
+  '/actions/combat/constellation_temple': 'dungeonNameConstellationTemple'
 });
 
 // 税率显示从公共常量动态生成，市场税调整后提示与帮助文案自动跟随，不手工维护百分比。
@@ -46,7 +47,7 @@ const dungeonProfitFormView = {
     };
     const result = feature.service.calculate(calculationInput);
     // option 模板不能带首尾空白，否则 uhtml 的 Fragment 锚点会被 select 重排并在下次更新时失效。
-    // 按官方地下城顺序（sortIndex）显示 D1-D4 序号前缀，方便对照游戏内地下城地图。
+    // 按官方地下城顺序（sortIndex）显示 D1-Dn 序号前缀，方便对照游戏内地下城地图。
     const dungeonOptions = dungeons.map(
       (action, index) =>
         TemplateRenderer.html`<option value=${action.hrid} .selected=${action.hrid === feature.state.actionHrid}>D${index + 1}. ${feature.getDungeonName(action)}</option>`
@@ -424,7 +425,7 @@ const dungeonProfitBatchView = {
   // 地下城图标与游戏战斗面板一致：action 无输入/产出/刷怪信息时使用 actions 精灵图（游戏 getActionIconSrc 同源）。
   getMapIconHref(_feature, actionHrid) {
     const {utils} = DungeonProfitCalculatorFeature.ctx;
-    const sprite = utils?.getSpriteUrl?.('actions') || '/static/media/actions_sprite.e6388cbc.svg';
+    const sprite = utils?.getSpriteUrl?.('actions') || '/static/media/actions_sprite.cfc3a843.svg';
     return `${sprite}#${utils?.substrLastSlash?.(actionHrid) || actionHrid}`;
   },
 
@@ -526,7 +527,7 @@ const dungeonProfitBatchView = {
       )
       .join('');
     const customMode = Boolean(feature.state.customMode);
-    const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.02869244.svg';
+    const miscSprite = utils?.getSpriteUrl?.('misc') || '/static/media/misc_sprite.f194f31e.svg';
     return `
   <tr data-batch-row-id="${row.id}">
     <td class="mst-sequence-cell mst-dungeon-batch-index" draggable="true" title="${escapeHtmlText(
@@ -789,7 +790,7 @@ const dungeonProfitBatchView = {
     };
   },
 
-  // 首次打开（无保存配置）时批量列表默认展示四个官方地图。
+  // 首次打开（无保存配置）时批量列表默认展示全部官方地图。
   seedDefaultRows(feature) {
     feature.batchRows = feature.service.getDungeons().map((dungeon) => this.createBatchRow(feature, dungeon.hrid));
     feature.batchInitialized = true;
@@ -884,7 +885,7 @@ const dungeonProfitBatchView = {
     const store = this.readConfigStore();
     delete store[feature.batchEnabled ? 'batch' : 'single'];
     this.writeConfigStore(store);
-    // 恢复默认会重建共享选项（暴饮之囊按角色持有重新检测）；批量列表恢复为四个官方地图。
+    // 恢复默认会重建共享选项（暴饮之囊按角色持有重新检测）；批量列表恢复为全部官方地图。
     feature.resetState();
     feature.autosavePaused = true;
     if (feature.batchEnabled) {
@@ -897,7 +898,7 @@ const dungeonProfitBatchView = {
     Notifier.toast(i18n.t('configRestored'), 'success');
   },
 
-  // 打开弹窗时应用已保存配置：先单图字段，再批量快照（选项 + 行），两者都缺失时批量默认四地图。
+  // 打开弹窗时应用已保存配置：先单图字段，再批量快照（选项 + 行），两者都缺失时批量默认全部地图。
   // 页签不参与恢复，打开时一律停在第一个页签。
   loadSavedConfigs(feature) {
     const store = this.readConfigStore();
@@ -1082,6 +1083,23 @@ const dungeonProfitResultRows = {
               type: 'revenue'
             }
           ]
+        : []), ...(result.directRewardQuantity > 0
+        ? [
+            {
+              key: 'directRewardDailyOutput',
+              quantity: result.directRewardQuantity,
+              values: values(
+                result.directRewardOutputConservative,
+                result.directRewardOutputOptimistic,
+                result.directRewardOutputConservative,
+                result.directRewardOutputOptimistic,
+                result.customScenario?.sellSide === 'bid'
+                  ? result.directRewardOutputConservative
+                  : result.directRewardOutputOptimistic
+              ),
+              type: 'revenue'
+            }
+          ]
         : []), {
         key: 'profitPerRun',
         quantity: null,
@@ -1203,9 +1221,9 @@ const dungeonProfitView = {
     const {DataHub} = DungeonProfitCalculatorFeature.ctx;
     const dropTable = result.dropTable;
     const getItemName = (itemHrid) => DataHub.getLocalizedGameName('itemNames', itemHrid) || itemHrid;
-    // 掉落物表按官方宝箱直接掉落列表分节展示，各节标题行右侧同时展示该节价值小计。
-    const renderSection = (label, rows, chestDailyCount, chestLabel, subtotalAsk, subtotalBid) => [
-      TemplateRenderer.html`<tr class="mst-dungeon-row-section mst-dungeon-row-subtotal"><th colspan="3">${label}</th><td>${feature.formatMoney(subtotalAsk)}</td><td>${feature.formatMoney(subtotalBid)}</td></tr>`, ...rows.map((row) => this.renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, chestDailyCount, chestLabel))
+    // 掉落物表按普通宝箱、精炼宝箱、通关奖励三类分节展示，各节标题行右侧同时展示该节价值小计。
+    const renderSection = (label, rows, dailyCount, sourceLabel, subtotalAsk, subtotalBid) => [
+      TemplateRenderer.html`<tr class="mst-dungeon-row-section mst-dungeon-row-subtotal"><th colspan="3">${label}</th><td>${feature.formatMoney(subtotalAsk)}</td><td>${feature.formatMoney(subtotalBid)}</td></tr>`, ...rows.map((row) => this.renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, dailyCount, sourceLabel))
     ];
     const normalLabel = `${i18n.t('normalChestLoot')}（${i18n.t(
       'chestDropsPerDay',
@@ -1214,6 +1232,10 @@ const dungeonProfitView = {
     const refinementLabel = `${i18n.t('refinementChestLoot')}（${i18n.t(
       'chestDropsPerDay',
       feature.formatCount(dropTable.refinementQuantity)
+    )}）`;
+    const directLabel = `${i18n.t('directDungeonLoot')}（${i18n.t(
+      'directDropsPerDay',
+      feature.formatCount(dropTable.dailyRuns)
     )}）`;
     const normalSection = renderSection(
       normalLabel,
@@ -1232,6 +1254,17 @@ const dungeonProfitView = {
             i18n.t('refinementChest'),
             dropTable.refinementAskSubtotal,
             dropTable.refinementBidSubtotal
+          )
+        : [];
+    const directSection =
+      dropTable.directRewardsCount > 0
+        ? renderSection(
+            directLabel,
+            dropTable.rows.filter((row) => row.chestType === 'direct'),
+            dropTable.dailyRuns,
+            '',
+            dropTable.directAskSubtotal,
+            dropTable.directBidSubtotal
           )
         : [];
     return TemplateRenderer.html`
@@ -1256,6 +1289,7 @@ const dungeonProfitView = {
       <tbody>
         ${normalSection}
         ${refinementSection}
+        ${directSection}
       </tbody>
       <tfoot>
         <tr class="mst-dungeon-row-total">
@@ -1269,17 +1303,25 @@ const dungeonProfitView = {
     `;
   },
 
-  renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, chestDailyCount, chestLabel) {
-    // 期望数量悬浮提示展示计算公式与结果：每日该宝箱数量 × 掉率 × 平均掉落数量，换行后给出结果。
+  renderDropTableRow(feature, row, getItemName, TemplateRenderer, i18n, dailyCount, sourceLabel) {
+    // 期望数量悬浮提示展示计算公式与结果：宝箱按每日开箱数，通关奖励按每日轮次，换行后给出结果。
     const formulaTitle =
-      i18n.t(
-        'expectedQuantityFormula',
-        feature.formatCount(chestDailyCount),
-        chestLabel,
-        feature.formatDropRate(row.dropRate),
-        row.minCount,
-        row.maxCount
-      ) +
+      (row.chestType === 'direct'
+        ? i18n.t(
+            'directExpectedQuantityFormula',
+            feature.formatCount(dailyCount),
+            feature.formatDropRate(row.dropRate),
+            row.minCount,
+            row.maxCount
+          )
+        : i18n.t(
+            'expectedQuantityFormula',
+            feature.formatCount(dailyCount),
+            sourceLabel,
+            feature.formatDropRate(row.dropRate),
+            row.minCount,
+            row.maxCount
+          )) +
       '\n' +
       i18n.t('expectedQuantityResult', feature.formatCount(row.quantity));
     const quantityRange = row.minCount === row.maxCount ? String(row.minCount) : `${row.minCount}-${row.maxCount}`;
@@ -1309,7 +1351,7 @@ const dungeonProfitView = {
 
   getItemIconHref(_feature, itemHrid) {
     const {utils} = DungeonProfitCalculatorFeature.ctx;
-    const sprite = utils?.getSpriteUrl?.('items') || '/static/media/items_sprite.f58c9476.svg';
+    const sprite = utils?.getSpriteUrl?.('items') || '/static/media/items_sprite.98a5518f.svg';
     return `${sprite}#${utils?.substrLastSlash?.(itemHrid) || itemHrid}`;
   },
 
@@ -1468,7 +1510,7 @@ export class DungeonProfitCalculatorFeature {
     this.root = null;
     this.helpController = null;
     this.state = null;
-    // 页签默认停在第一个页签（批量模拟）；批量列表在弹窗关闭后保留，重新打开时按保存配置或默认四地图恢复。
+    // 页签默认停在第一个页签（批量模拟）；批量列表在弹窗关闭后保留，重新打开时按保存配置或默认全部地图恢复。
     this.batchEnabled = DEFAULT_SIM_BATCH;
     this.batchRows = [];
     this.batchNextRowId = 0;

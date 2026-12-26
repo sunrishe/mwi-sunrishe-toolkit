@@ -182,7 +182,7 @@ export class ToolkitMenuFeature {
   renderDropdown(dropdown) {
     const {TemplateRenderer, i18n, utils} = this.ctx;
     if (!dropdown) return;
-    const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.02869244.svg';
+    const miscSprite = utils.getSpriteUrl('misc') || '/static/media/misc_sprite.f194f31e.svg';
     TemplateRenderer.render(
       () => TemplateRenderer.html`
   <div class="mst-toolkit-dropdown-title">${i18n.t('toolkitTitle')}</div>
